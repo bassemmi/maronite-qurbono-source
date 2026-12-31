@@ -13,13 +13,18 @@ jobs:
       - uses: actions/checkout@v4
       - name: Extract source archive
         run: |
-          if [ ! -f source.zip.part-00 ]; then
-            echo "Source parts are not present; nothing to do."
-            exit 0
+          if [ -f source.zip.part-00 ]; then
+            cat source.zip.part-00 source.zip.part-01 source.zip.part-02 source.zip.part-03 > source.zip
+            unzip -o source.zip -x '.git/*'
+            rm -f source.zip source.zip.part-00 source.zip.part-01 source.zip.part-02 source.zip.part-03
           fi
-          cat source.zip.part-00 source.zip.part-01 source.zip.part-02 source.zip.part-03 > source.zip
-          unzip -o source.zip -x '.git/*'
-          rm -f source.zip source.zip.part-00 source.zip.part-01 source.zip.part-02 source.zip.part-03
+          if [ -d maronite-qurbono-source ]; then
+            cp -a maronite-qurbono-source/. .
+            rm -rf maronite-qurbono-source
+          fi
+          if [ ! -f source.zip.part-00 ] && [ ! -d maronite-qurbono-source ]; then
+            echo "Source already extracted; nothing to do."
+          fi
           ls -la
       - name: Commit extracted source
         run: |
