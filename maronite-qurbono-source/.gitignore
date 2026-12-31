@@ -1,0 +1,6 @@
+node_modules/
+dist/
+.DS_Store
+*.local
+# Source PDFs the extraction scripts read (not redistributed here)
+sources/

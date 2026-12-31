@@ -1,0 +1,177 @@
+/* Maronite Qorbono — red and white like the printed Book of Offering.
+   Book red sampled from the PDF rubrics: #d22329. Ink: #231f20.
+   Forced light: the book page is white in both system modes. */
+/* Amiri (bundled via main.tsx) is the Arabic face — see [lang="ar"]
+   at the foot of this file. */
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+}
+
+:root {
+  color-scheme: light;
+  --bg: #ffffff;
+  --surface: #ffffff;
+  --panel: #f7f3f0;
+  --text: #231f20;
+  --dim: #8a7f78;
+  --border: #e8ded8;
+  --accent: #d22329;
+  --accent-dark: #a81a20;
+  --on-accent: #ffffff;
+  --radius: 12px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--panel);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+  --serif: Charter, "Bitstream Charter", Georgia, "Times New Roman", serif;
+}
+
+html, body {
+  height: 100%;
+  /* The app shell is locked: no page-level scroll, bounce or
+     overscroll. Scrolling happens only inside the reading panes
+     and the Contents/Search drawer, each in its own container. */
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+body {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  font-family: var(--serif);
+  background: var(--bg);
+  color: var(--text);
+  -webkit-tap-highlight-color: transparent;
+}
+
+#root {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+/* Page surface: vertical movement scrolls the panes (pan-y, so the
+   browser takes it and cancels the drag); horizontal drags are
+   delivered as pointer events for the page turn. All the words are
+   selectable: a long press selects natively and brings up the
+   phone's Look Up / Translate / Copy menu, in the Arabic and
+   English halves and in the readings alike. */
+.page-surface {
+  touch-action: pan-y;
+  overscroll-behavior: none;
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-touch-callout: default;
+}
+
+::selection {
+  background: rgba(210, 35, 41, 0.18);
+}
+
+/* A native scroller: the readings text, a front-matter half, or the
+   Qorbono pair's page scroller (one scroller whose momentum moves
+   both halves by transform — see PairPage). pan-y
+   hands vertical movement to the browser's own scrolling and leaves
+   horizontal drags to the page turn. No scroll-snap or smooth
+   behaviour anywhere: nothing fights the native momentum. */
+.scroll-pane {
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  scrollbar-width: none;
+}
+.scroll-pane::-webkit-scrollbar {
+  display: none;
+}
+
+/* Phone tap targets: at least 36px tall. */
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2.25rem;
+  }
+}
+
+.drawer-scroll {
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  /* The one scrollable surface in the app. */
+  touch-action: pan-y;
+}
+
+/* Arabic text: Amiri first, then the system Arabic faces (Geeza Pro /
+   SF Arabic on iPhone and iPad). No letter-spacing, no italics, no
+   uppercase transforms and no word-breaking — each would break the
+   joining of the letters or the printed accents. Line-height is set
+   per line in App.tsx (1.85, room for the tashkeel). */
+[lang="ar"] {
+  font-family: "Amiri", "Geeza Pro", "SF Arabic", "Noto Naskh Arabic",
+    "Traditional Arabic", serif;
+  letter-spacing: normal;
+  font-style: normal;
+  text-transform: none;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+/* Syriac text: the Qadishat chant, entrance dialogue
+   and institution narrative, in the bundled
+   Serto face (Noto Sans Syriac Western, imported in main.tsx) so
+   it cannot be confused with the Arabic column and its vowel
+   marks position on the letters. Same joining rules as Arabic:
+   no letter-spacing, italics, uppercase or word-breaking. */
+[lang="syr"] {
+  font-family: "Noto Sans Syriac Western", "Serto Batnan",
+    "Noto Sans Syriac", serif;
+  letter-spacing: normal;
+  font-style: normal;
+  text-transform: none;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+
+/* Qorbono pair scroll, compositor-driven. The Arabic and English
+   contents move by a scroll-driven animation tied to the page
+   scroller's own timeline, so during a fast flick the halves move
+   in the same compositor pass as the native momentum instead of
+   waiting for a scroll event to reach JavaScript — that wait is
+   what made fast scrolling judder while slow scrolling felt fine.
+   --pair-range (set inline by PairPage) is the scroller's full
+   travel, so animation progress maps 1:1 onto scrollTop. Browsers
+   without scroll-driven animations keep the JavaScript transform
+   writes in PairPage. The timeline is named on the driver because
+   the overflow-hidden half viewports are scroll containers too and
+   would capture a scroll(nearest) timeline. */
+@keyframes pair-scroll {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(0, calc(-1 * var(--pair-range, 0px)), 0); }
+}
+@supports (animation-timeline: --pair) and (scroll-timeline: --pair block) {
+  .pair-driver {
+    scroll-timeline: --pair block;
+  }
+  .pair-content {
+    animation: pair-scroll linear both;
+    animation-timeline: --pair;
+  }
+}
