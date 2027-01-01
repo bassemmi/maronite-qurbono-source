@@ -107,61 +107,19 @@
 // scroller (JavaScript transform writes in the scroll event are
 // the fallback where that is unsupported — they trailed a fast
 // flick in visible steps). Neither half is ever moved by a
-// scrollTop write from a scroll handler. Swipe left/right turns to the
-// next or previous printed page, following the finger continuously
-// in both directions and reversible mid-drag. Qorbono pages turn
-// on a fold that sweeps with the finger's horizontal travel and
-// tilts, loosely, with its vertical travel around the height the
-// page was grabbed at — the perpendicular-bisector fold of
-// grabfold/StPageFlip (see turnGeometry) with the flexible
-// physics of the iOS page-curl the reader pointed to: the leaf
-// springs after the hand in a frame-paced drag loop (predicted
-// a frame ahead, so it never trails), the crease and pivot lag
-// and overshoot a little, the fold itself lags the free edge
-// as the sheet bends with its own speed, and release commits
-// or cancels by where the finger's velocity projects the leaf,
-// the settle spring carrying that inertia to a soft overshoot
-// landing — simulated up front and run on the compositor as
-// Web Animations keyframes, as smooth as the scrolling.
-// Paper-bend shading and the soft shadow travel with the fold,
-// faint mirrored text on the solid back of the leaf. Readings,
-// which scroll down the text the same way, slide plainly on
-// the same springs. The Qurbono layout — the aligned English +
-// Arabic halves, English only, or Arabic only, the same
-// section pages every way, each layout at its own A+/A− size,
-// switching keeping the place — is a small button at the
-// header's top left, the size of the A−/A+ buttons, showing
-// the layout in use (EN+AR, EN or AR); each tap cycles to the
-// next of the three. The readings stay English in every
-// layout, as do the cover and front matter, which have no
-// Arabic in the book. The top header holds the segmented
-// Qurbono/Readings switch, centred — the same control as the
-// one at the top of Contents (red pill, selected half solid
-// red) — with the A−/A+ text size at the top right, the only
-// way the size changes: there is no pinch gesture (removed
-// 2027-01-01 at the reader's word), and a second finger on
-// the page is simply ignored. The rest of the old upper
-// banner lives in Contents: today's feast (no "Contents"
-// heading, no current-title line). A small floating ☰
-// at the bottom left opens Contents. Contents has one search
-// bar, which filters the contents list as he types and, on
-// Search, searches the English text and readings. The app
-// knows the date: today's liturgical day is worked out from
-// the Maronite calendar (see liturgicalDayIndex) and offered
-// at the top of Contents, one tap to the beginning of today's
-// Qurbono (the readings in their place inside it), and marked
-// Today in the Contents readings list. Arabic words the extraction split in
-// two (أَ يُّها) are rejoined at render (joinSplitArabicWords),
-// and the page turn's shadow is eased and feathered, growing and
-// settling with the leaf's lift — the leaf clipped by transform
-// windows and the shading carried as pre-painted strips, so a
-// frame of the turn never repaints the page text. Dragging up
-// or down mid-turn tilts that shadow around the grab height;
-// the tilt and pivot are fed a smoothed vertical travel (never
-// a velocity-predicted one), sprung without overshoot, and
-// quantised with the fold to one shared geometry per frame,
-// so the letters and their shadow move as one stable layer
-// instead of jumping against each other.
+// scrollTop write from a scroll handler. Page turning is the
+// ordinary e-reader gesture (v73, replacing the finger-following
+// curl physics, which froze after selection sheets and reset
+// scrolled pages): a horizontal swipe past a threshold, an edge
+// tap, or an arrow key fires one fixed, slower turn animation —
+// the leaf does not follow the finger, tilt, or spring. Vertical
+// movement is always native scrolling and can never turn the
+// page; a long press is always selection (Look Up / Translate /
+// Copy), and a swipe that begins with a leftover highlight
+// clears it and turns. Before any turn, the live scroll offsets
+// are snapshotted, and every copy of the page the turn mounts
+// reads that live record, so a scrolled page never jumps back
+// to its beginning while it turns or lands.
 
 import {
   useCallback,
@@ -1581,89 +1539,39 @@ interface RawUnit {
   ar: number[]; en: number[];
 }
 
+// One touch being watched for a possible swipe. The leaf never
+// follows it: the touch only has to prove itself horizontal
+// past the threshold, once, and the fixed turn animation runs
+// on its own. Anything else — vertical travel, a long press, a
+// selection handle — belongs to scrolling or selection.
 interface DragState {
   id: number; startX: number; startY: number;
-  baseDx: number; baseDy: number;
-  // Height the page was grabbed at, relative to the page body:
-  // the fold tilts around it as the finger moves vertically.
-  grabY: number;
-  lastX: number; active: boolean;
-  // Activation travel subtracted before the leaf moves, so the
-  // leaf (and its shadow) starts from flat instead of jumping
-  // the travel the finger needed to prove the swipe horizontal.
-  // Zero when grabbing a settling leaf, which is already moving.
-  threshold: number;
-  // Recent finger positions for the release velocity: only the
-  // last ~110ms count, so pausing mid-drag then letting go
-  // settles back instead of flicking on stale speed. Every
-  // coalesced point is kept, with the hardware's timestamp.
-  samples: { x: number; y: number; t: number }[];
-  // The drag loop's spring state. Pointer moves only record
-  // the freshest finger point; a requestAnimationFrame loop
-  // springs the leaf after it — q is signed progress
-  // (positive turning to the next page, negative to the
-  // previous, so reversing through flat flips direction with
-  // no seam), tilt and pivot lag a little behind the hand,
-  // and flex is the paper bend from the leaf's own speed.
-  // Writing in the move event itself put the leaf's paint at
-  // whatever phase the touch hardware reported at, which
-  // juddered against the display refresh; the loop writes
-  // once per frame, in step with it, like the compositor
-  // does for scrolling, and predicts the finger a frame
-  // ahead so the spring's small lag never reads as trailing.
   latestX: number; latestY: number;
-  // Vertical travel low-passed for the tilt and pivot (see the
-  // drag loop): the raw finger Y, and still more a velocity
-  // prediction of it, jitter frame to frame, and the crease
-  // and its shadow swept back and forth over the letters with
-  // that jitter. The smoothed value is what applyProgress
-  // records as state.dy, so grabbing a settling leaf and the
-  // settle's decaying dy continue from the same number.
-  dySmooth: number;
   // The touch began while words were already selected (the
-  // highlight left behind by Look Up / Translate / Copy) but
-  // not on a selection handle, so it may still become a page
-  // turn: proving itself a horizontal swipe clears the
-  // highlight and turns, a tap away from the words dismisses
-  // the highlight, and only a new selection made during this
-  // touch (a long press elsewhere, its text differing from
-  // selectionText) hands the gesture back to the selection.
+  // highlight Look Up / Translate / Copy leaves behind) but not
+  // on a selection handle: a horizontal swipe still turns (and
+  // clears the highlight), a tap away from the words dismisses
+  // it, and only a new selection made during this touch hands
+  // the gesture back to the selection.
   fromSelection?: boolean;
   selectionText?: string;
   startedOnSelection?: boolean;
-  // Gesture axis lock, decided by the first clear movement:
-  // vertical first means scrolling (or selection extension)
-  // and this touch can never turn the page, however it ends;
-  // horizontal first means a page turn, and later vertical
-  // travel only tilts the crease. Without the lock, a scroll
-  // down with a little horizontal drift lifted the leaf and
-  // the release turned the page by itself.
-  axis: "none" | "horizontal" | "vertical";
-  // performance.now() at pointer-down, to tell a swipe that
-  // began with a highlight live (Translate dismissal) from a
-  // long press that created a selection during this touch.
+  // Axis lock, decided by the first clear movement: vertical
+  // first is a scroll and can never turn the page, however it
+  // ends. Horizontal is only ever proved by crossing the swipe
+  // threshold, which fires the turn at once.
+  axis: "none" | "vertical";
+  // The swipe threshold was crossed and the turn fired; the
+  // rest of this touch (including its lift-off click) is inert.
+  fired: boolean;
   downAt: number;
-  // performance.now() of the last pointer move (or down): the
-  // drag loop parks itself once the finger has been still and
-  // the springs have settled, and a drag whose pointer-up was
-  // lost is recognised as stale by its age.
   lastMoveAt: number;
-  q: number; qVel: number;
-  tilt: number; tiltVel: number;
-  pivot: number; pivotVel: number; flex: number;
-  loopOn: boolean; lastFrame: number;
 }
 
 interface Anim {
   dir: 1 | -1;
   target: Pos;
   kind: "curl" | "slide";
-  settling: boolean;
-  rubber: boolean;
-  // Set once the settle decides: a committing leaf already
-  // shows the target page, so the section label follows the
-  // target instead of lagging on the page being left.
-  commit?: boolean;
   // The leaf has landed and the stack is held, frozen at its
   // final geometry, for two frames while the landed page mounts
   // and paints beneath it (see settle's finish).
@@ -1681,188 +1589,42 @@ function snapPx(value: number): number {
   return Math.round(value * dpr) / dpr;
 }
 
-// Page-turn geometry. Progress (0..1), fold tilt and pivot height
-// are driven imperatively during a drag or settle, so the leaf
-// tracks the finger frame-by-frame without re-rendering the page
-// text.
-//
-// The fold follows the finger in both axes, after the
-// perpendicular-bisector fold of grabfold (the crease is the
-// bisector of the grabbed point and the hand's present position,
-// so it tilts as the hand moves up or down) and the portrait
-// peel of StPageFlip / its gul-labs flipbook fork (either
-// direction peels the current leaf away over the page beneath).
-// Borrowed as geometry and physics only: wholesale, those
-// libraries own the page stack and would break this reader's
-// synchronized scrolling, selectable text and block alignment.
-// Here the grabbed point is the free edge at the finger's height
-// (a swipe may start anywhere), the fold sweeps horizontally
-// with the finger's travel as before, and the bisector's tilt is
-// damped and capped (see dragTilt) so a straight swipe is still
-// exactly the plain perpendicular turn and only a hand that
-// actually moves vertically tilts the crease, around the grab
-// height, straightening again as the leaf lands square.
-//
-// Every layer that moves does so by transform alone (see
-// TurnStack), written directly to that layer's own style: driving
-// the turn through CSS variables on the stack invalidated style
-// across the whole subtree — three full pages of text — on every
-// frame, which is what made the turn drop frames. A tilted fold
-// needs no clip-path either: a clip window sheared by skewX has
-// a tilted edge, its counter-sheared inner box keeps the page
-// inside in screen coordinates, and the back of the leaf is the
-// page reflected across the tilted fold line. A frame of the
-// turn is a dozen matrix and opacity writes, compositor work
-// only, never a repaint or a style recalc of the page text.
-
-// How far a clip window extends past the page on each side, so
-// its sheared far edge never intrudes into the screen at the top
-// or bottom corner (the shear shifts it by at most
-// tan(2 * max tilt) * half the page height in ordinary use,
-// and the tilt envelope is near zero exactly when the fold is
-// near an edge).
+// Page-turn geometry for the fixed turn animation: progress
+// 0..1 sweeps one straight fold across the page, no tilt, no
+// paper bend, no finger tracking. Every layer derives from the
+// same snapped values, so text, clip and shadow move as one.
 const CLIP_PAD = 300;
 
 interface TurnGeom {
   dx: number; fold: number; free: number; shade: number;
-  // Fold tilt from vertical, radians; pivotY is the height the
-  // fold line passes through (the grab height, drifted by the
-  // finger's vertical travel). freePivotY is where the free
-  // edge — the original edge reflected across the fold, tilted
-  // twice as far — crosses its own pivot point. mirrorFold is
-  // the line the leaf's back text reflects across: halfway
-  // between the lagged fold and the finger's fold when the
-  // paper is bending (flex), so the faint text sits centred
-  // in the flap band instead of crowding either edge.
   tilt: number; pivotY: number; freePivotY: number;
   mirrorFold: number;
 }
 
 function turnGeometry(
   dir: 1 | -1, progress: number, width: number,
-  tilt = 0, pivotY = 0, flex = 0,
 ): TurnGeom {
-  // Progress may overshoot a hair past either end while the
-  // settle spring lands (flexible paper, not a hard stop); the
-  // formulas below all read correctly a few percent outside
-  // 0..1, so only the bend envelope is clamped.
-  const p = Math.min(1.08, Math.max(-0.08, progress));
-  const lift = Math.sin(Math.PI * Math.min(1, Math.max(0, p)));
-  // Paper bend: the free edge is where the finger (or the
-  // spring's momentum) has pulled it, at progress p, but the
-  // fold lags behind by `flex` while the leaf is moving —
-  // positive flex widening the flap band as the sheet bulges
-  // through the turn, negative narrowing it as the hand
-  // reverses. The bend vanishes flat at either end, however
-  // fast the leaf arrives.
-  const bend = flex * Math.sqrt(Math.max(0, lift));
-  const foldP = p - bend;
-  const foldAt = (q: number) =>
-    snapPx(dir === 1 ? width * (1 - q) : width * q);
-  const fold = foldAt(foldP);
-  const fingerFold = foldAt(p);
+  const p = Math.min(1, Math.max(0, progress));
+  const lift = Math.sin(Math.PI * p);
+  const fold = snapPx(dir === 1 ? width * (1 - p) : width * p);
   const edge0 = dir === 1 ? width : 0;
-  // One quantised geometry for every layer of the frame: the
-  // pivot snapped to the physical pixel grid like the fold,
-  // and the tilt snapped to 1/4096 rad, so the fold line's
-  // ends move in steps of about a physical pixel and no
-  // layer's transform changes at all while the springs creep
-  // inside a step. Left continuous, the tilt and pivot fed
-  // each shade strip and clip window a slightly different
-  // fractional shear every frame; the strips' edges stepped
-  // at irregular intervals against text that was not moving,
-  // which read as the letters jumping around in the shadow
-  // while dragging up and down mid-turn. Every role in
-  // turnLayerStyle derives from these same snapped values,
-  // so text, clip and shadow stay in lockstep.
-  const tiltQ = Math.round(tilt * 4096) / 4096;
-  const pivotQ = snapPx(pivotY);
-  // Reflect the grabbed edge point (edge0, pivotQ) across the
-  // fold line through (fingerFold, pivotQ) tilted `tiltQ`
-  // from vertical: the free edge's pivot. At zero tilt and no
-  // bend this is the old mirrored edge, 2 * fold - edge0.
-  const free = fingerFold
-    - (edge0 - fingerFold) * Math.cos(2 * tiltQ);
-  const freePivotY = snapPx(pivotQ
-    + (edge0 - fingerFold) * Math.sin(2 * tiltQ));
   return {
     dx: snapPx(dir === 1 ? -p * width : p * width),
     fold,
-    free: snapPx(free),
-    // Shadow strength follows the leaf's lift: nothing while the
-    // leaf lies flat at either end, full mid-turn. Squared, so it
-    // also *arrives* and *leaves* gently — a plain sine grows at
-    // full speed from the first frame, which read as the shadow
-    // snapping on even though it started from zero. A bending
-    // sheet throws a deeper shadow, so speed deepens it a
-    // little beyond the lift alone.
-    shade: Math.min(1,
-      lift * lift * (1 + Math.min(0.55, Math.abs(bend) * 7))),
-    tilt: tiltQ, pivotY: pivotQ, freePivotY,
-    mirrorFold: foldAt(p - bend / 2),
+    free: snapPx(2 * fold - edge0),
+    // Shadow follows the leaf's lift, squared so it arrives
+    // and leaves gently instead of snapping on.
+    shade: lift * lift,
+    tilt: 0, pivotY: 0, freePivotY: 0,
+    mirrorFold: fold,
   };
-}
-
-// Fold tilt from the finger's vertical travel. The bisector of
-// the grabbed edge point and the hand tilts by
-// atan2(vertical travel, horizontal travel); taken raw that
-// swings wildly early in a drag, when both travels are small,
-// and reads as the diagonal wedge this reader rejected. So the
-// denominator carries some damping and the tilt is capped —
-// but loosely, as in the iOS page-curl video the reader
-// pointed to: about 17 degrees, reached with roughly a third
-// of a page width of damping, so an ordinary diagonal pull
-// visibly flexes the crease instead of barely stirring it. A
-// lift envelope (zero flat at either end, full mid-turn)
-// straightens the leaf as it lands however the hand is still
-// moving, and the tilt itself is spring-followed in the drag
-// loop, lagging a little like paper but never overshooting:
-// an underdamped crease oscillated around its target when the
-// hand reversed up/down, and the shadow jumped over the
-// letters with each swing. A
-// straight horizontal swipe has no vertical travel and no
-// tilt at all.
-function dragTilt(
-  dir: 1 | -1, dy: number, travel: number,
-  progress: number, width: number,
-): number {
-  const p = Math.min(1, Math.max(0, progress));
-  const envelope = Math.pow(Math.sin(Math.PI * p), 0.5);
-  const raw = Math.atan2(dir * dy, travel + 0.38 * width);
-  const capped = Math.min(0.30, Math.max(-0.30, raw));
-  return capped * envelope;
-}
-
-// Release velocity by least-squares slope over the recent finger
-// samples (px/ms, both axes). Averaging first-to-last let one
-// jittered or coalesced point swing the flick decision; the
-// regression over every coalesced point the hardware reported
-// is the hand's actual speed, and it is what the settle leaves
-// the finger with.
-function sampleVelocity(
-  samples: { x: number; y: number; t: number }[],
-): { vx: number; vy: number } {
-  const n = samples.length;
-  if (n < 2) return { vx: 0, vy: 0 };
-  let mt = 0, mx = 0, my = 0;
-  for (const s of samples) { mt += s.t; mx += s.x; my += s.y; }
-  mt /= n; mx /= n; my /= n;
-  let den = 0, numX = 0, numY = 0;
-  for (const s of samples) {
-    const dt = s.t - mt;
-    den += dt * dt;
-    numX += dt * (s.x - mx);
-    numY += dt * (s.y - my);
-  }
-  if (den < 1) return { vx: 0, vy: 0 };
-  return { vx: numX / den, vy: numY / den };
 }
 
 // The transform (and, for shading, opacity) of one named turn
 // layer at a given geometry. TurnStack renders each layer with
 // these values for its first paint; applyProgress then writes the
 // same values straight to the layer elements, by data-turn role,
-// every frame of the drag or settle.
+// every frame of the turn animation.
 function turnLayerStyle(
   role: string, dir: 1 | -1, g: TurnGeom, width: number,
 ): { transform?: string; opacity?: string } {
@@ -2661,6 +2423,16 @@ function arabicWithSyriac(spreadIdx: number, lines: Line[]): Line[] | null {
 // re-renders the page text at the start of a turn.
 let turnScrollLock = false;
 
+// The live scroll record, module-level so a page copy mounted
+// by a turn (leaf front, mirror, target) reads the reader's
+// actual place at mount time. Reading it from the memoised
+// page node's initialScroll prop instead gave copies the stale
+// offset from when the node was first created — usually the
+// top — and the scroll lock then snapped the turning leaf back
+// to the beginning of the page. Reader snapshots the live DOM
+// offsets into this record immediately before every turn.
+const scrollStore = new Map<string, number>();
+
 function Reader({ initial }: { initial: Settings }) {
   // The saved place, canonicalised to its section page. One
   // migration: a reader left in the English-only Christmas
@@ -2799,7 +2571,7 @@ function Reader({ initial }: { initial: Settings }) {
   } | null>(null);
   // Scroll position of every screen visited, by screen key and pane
   // role, so a page turn (or a snap-back) lands where the reader was.
-  const scrollMapRef = useRef(new Map<string, number>());
+  const scrollMapRef = useRef(scrollStore);
   const scrollPaneSeenRef = useRef(new WeakSet<HTMLElement>());
 
   // Single-pane screens (readings, cover, front matter) record their
@@ -2844,30 +2616,15 @@ function Reader({ initial }: { initial: Settings }) {
         });
     }, []);
   const dragRef = useRef<DragState | null>(null);
-  const dragLoopRef = useRef<number>(0);
-  // A settling leaf's spring, simulated up front into samples
-  // and handed to the compositor as Web Animations keyframes
-  // (see settle), so the landing runs at display rate even if
-  // the main thread stalls — the same smoothness the
-  // scroll-driven halves get. The samples are kept so grabbing
-  // the leaf mid-settle can read exactly where it is.
+  // The running turn animation's compositor animations, kept so
+  // a jump (Contents, today's feast) can cancel them outright.
   const settleRef = useRef<{
-    token: number; start: number; pivotY: number;
-    samples: {
-      t: number; x: number; v: number;
-      tilt: number; tiltVel: number; dy: number; flex: number;
-    }[];
+    token: number;
     animations: Animation[];
   } | null>(null);
-  // Turn state lives outside React state: the drag loop and the
-  // settle write it straight to the turn layers' own
-  // transforms. dy is the vertical travel the current tilt was
-  // computed from, kept so grabbing a settling leaf continues
-  // its tilt without a jump; vel is the leaf's speed toward
-  // completing the turn, progress per second.
-  const turnStateRef = useRef({
-    progress: 0, tilt: 0, pivotY: 0, dy: 0, flex: 0, vel: 0,
-  });
+  // Turn progress lives outside React state: the animation
+  // writes it straight to the turn layers' transforms.
+  const turnStateRef = useRef({ progress: 0 });
   const turnStackRef = useRef<HTMLDivElement>(null);
   // The turn stack's layer elements by data-turn role, gathered once
   // per stack (kind slide/curl) so a frame never queries the DOM.
@@ -2890,7 +2647,6 @@ function Reader({ initial }: { initial: Settings }) {
   // leave the page outright (Contents, today's feast).
   const cancelTurnFx = useCallback(() => {
     cancelAnimationFrame(rafRef.current);
-    cancelAnimationFrame(dragLoopRef.current);
     if (settleTimerRef.current !== null) {
       clearTimeout(settleTimerRef.current);
       settleTimerRef.current = null;
@@ -2901,23 +2657,8 @@ function Reader({ initial }: { initial: Settings }) {
     });
     settleRef.current = null;
     frozenStackRef.current = null;
-    const state = turnStateRef.current;
-    state.progress = 0;
-    state.tilt = 0;
-    state.dy = 0;
-    state.flex = 0;
-    state.vel = 0;
-    const activeDrag = dragRef.current;
+    turnStateRef.current.progress = 0;
     dragRef.current = null;
-    if (activeDrag) {
-      activeDrag.loopOn = false;
-      try {
-        if (bodyRef.current?.hasPointerCapture?.(activeDrag.id)) {
-          bodyRef.current.releasePointerCapture(activeDrag.id);
-        }
-      } catch { /* capture already gone */ }
-    }
-    bodyRef.current?.removeAttribute("data-turning");
     selectionTouchRef.current = null;
   }, []);
 
@@ -3241,7 +2982,7 @@ function Reader({ initial }: { initial: Settings }) {
   // Segmented switch, same as in Contents: tap a half to go there;
   // tapping the half already showing does nothing.
   const selectMode = (next: "qurbono" | "readings") => {
-    // A settling leaf landing after the switch would apply its
+    // A turn landing after the switch would apply its
     // own target and undo it.
     cancelTurnFx();
     setAnim(null);
@@ -3260,8 +3001,8 @@ function Reader({ initial }: { initial: Settings }) {
 
   // ---------------------------------------------------------- page turn
   // Turn state is written straight to each turn layer's own
-  // transform and opacity, so the leaf follows the finger (or the
-  // settle animation) every frame without re-rendering the page
+  // transform and opacity, so the leaf follows the fixed
+  // turn animation every frame without re-rendering the page
   // text and without invalidating style anywhere else in the stack.
   const getTurnLayers = useCallback((a: Anim) => {
     const stack = turnStackRef.current;
@@ -3280,23 +3021,14 @@ function Reader({ initial }: { initial: Settings }) {
   }, []);
 
   const applyProgress = useCallback((
-    a: Anim, progress: number, tilt: number, pivotY: number,
-    dy: number, flex = 0, vel = 0,
+    a: Anim, progress: number,
   ) => {
-    const state = turnStateRef.current;
-    // A hair past either end is allowed: the settle spring
-    // overshoots as the paper lands, and clamping here would
-    // pin it flat for the last frames instead.
-    state.progress = Math.min(1.08, Math.max(-0.08, progress));
-    state.tilt = tilt;
-    state.pivotY = pivotY;
-    state.dy = dy;
-    state.flex = flex;
-    state.vel = vel;
+    turnStateRef.current.progress =
+      Math.min(1, Math.max(0, progress));
     const layers = getTurnLayers(a);
     if (!layers) return;
     const geom = turnGeometry(
-      a.dir, state.progress, bodyW, tilt, pivotY, flex);
+      a.dir, turnStateRef.current.progress, bodyW);
     for (const { el, role } of layers) {
       const style = turnLayerStyle(role, a.dir, geom, bodyW);
       if (style.transform !== undefined) {
@@ -3308,45 +3040,17 @@ function Reader({ initial }: { initial: Settings }) {
     }
   }, [bodyW, getTurnLayers]);
 
-  // Release physics: the leaf is a spring, not an easing
-  // curve. It leaves the hand at the hand's speed (velocity in
-  // progress per second, positive toward completing the turn),
-  // coasts on that inertia, overshoots a hair as it lands and
-  // settles square — the flexible landing of the iOS curl in
-  // the reader's video, where a fixed-duration ease read as
-  // stiff however it was tuned. A release already moving
-  // against its target briefly continues that way before the
-  // spring turns it, as paper does. The fold tilt springs
-  // straight on its own, lagging the leaf a little; `arc`
-  // gives a programmatic turn (edge tap, arrow key) the slight
-  // tilt of a hand pulling the lower half of the leaf, peaking
-  // mid-turn and gone at both ends.
-  //
-  // The spring is simulated up front into samples, then handed
-  // to the compositor as Web Animations keyframes, one per
-  // turn layer: the landing then runs at display rate off the
-  // main thread, as smooth as the scroll-driven scrolling,
-  // instead of depending on a JavaScript frame landing every
-  // vsync. Browsers without WAAPI step through the same
-  // samples in rAF. Grabbing the leaf mid-settle reads its
-  // place from the samples (see onPointerDown).
-  const settle = useCallback((
-    a: Anim, commit: boolean, velocity = 0, arc = 0,
-    tiltVel0 = 0,
-  ) => {
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const to = commit ? 1 : 0;
-    const state = turnStateRef.current;
+  // The fixed turn animation: one slower, eased sweep, the
+  // same however it was fired (swipe, edge tap, arrow key).
+  // Simulated into samples up front and handed to the
+  // compositor as Web Animations keyframes, one per turn
+  // layer, so it runs at display rate off the main thread;
+  // rAF steps the same samples where WAAPI is unavailable.
+  const TURN_MS = 650;
+  const settle = useCallback((a: Anim) => {
+    const reduced = window.matchMedia(
+      "(prefers-reduced-motion: reduce)").matches;
     const token = ++settleTokenRef.current;
-    if (settleRef.current) {
-      // Pin the leaf where it is in inline styles before
-      // cancelling: cancelling a fill-forwards animation
-      // reverts its layers to their inline transforms, which
-      // still hold the release point — a half-turned leaf
-      // flashing back for a frame.
-      applyProgress(a, state.progress, state.tilt, state.pivotY,
-        state.dy, state.flex, state.vel);
-    }
     settleRef.current?.animations.forEach((anim) => {
       try { anim.cancel(); } catch { /* already finished */ }
     });
@@ -3359,106 +3063,45 @@ function Reader({ initial }: { initial: Settings }) {
         settleTimerRef.current = null;
       }
       // Land the leaf in inline styles BEFORE cancelling the
-      // compositor animations. Their fill-forwards final frame
-      // is the landed page; cancelling first reverted every
-      // layer to the inline transform from the release point,
-      // so the half-turned leaf flashed back for a frame while
-      // React committed the landed page — the flicker at the
-      // end of every turn.
-      applyProgress(a, to, 0, state.pivotY, 0, 0, 0);
+      // compositor animations, so no layer flashes back to its
+      // starting transform while React commits the landed page.
+      applyProgress(a, 1);
       settleRef.current?.animations.forEach((anim) => {
         try { anim.cancel(); } catch { /* already finished */ }
       });
       settleRef.current = null;
       cancelAnimationFrame(rafRef.current);
-      if (commit) {
-        setHighlight(null);
-        window.getSelection()?.removeAllRanges();
-        applyPos(a.target);
-      }
-      state.tilt = 0;
-      state.dy = 0;
-      state.flex = 0;
-      state.vel = 0;
+      setHighlight(null);
+      window.getSelection()?.removeAllRanges();
+      applyPos(a.target);
       // Hold the landed stack, frozen, over the page beneath
-      // while that page mounts and paints in its resting place
-      // (the always-mounted wrapper in the render below). The
-      // stack is lifted two frames later (see the finishing
-      // effect), revealing a page already rasterised instead
-      // of remounting it in the open — the other half of the
-      // landing flicker. progress stays at the landed value
-      // so the frozen stack renders at its final geometry.
+      // while that page mounts and paints in its resting place;
+      // lifted two frames later (see the finishing effect), so
+      // the reveal is a page already rasterised at its recorded
+      // scroll position, never a remount at the top.
       const frozen = stackNodesRef.current;
       if (frozen?.target) {
         frozenStackRef.current = frozen;
-        setAnim({ ...a, settling: false, finishing: true, commit });
+        setAnim({ ...a, finishing: true });
       } else {
-        state.progress = 0;
+        turnStateRef.current.progress = 0;
         setAnim(null);
       }
     };
-    if (reduced || (Math.abs(to - state.progress) < 0.01
-      && Math.abs(velocity) < 0.4)) {
+    if (reduced) {
       finish();
       return;
     }
-    // Simulate the spring at 240Hz, sampling at 120Hz — dense
-    // enough that linear interpolation between keyframes is
-    // indistinguishable from the curve itself.
-    const omega = commit ? 9.5 : 10; // slower edge-tap turn
-    const zeta = 0.84;
-    const pivotY = state.pivotY;
-    const fromDy = state.dy;
-    let x = state.progress;
-    let v = Math.min(3.4, Math.max(-3, velocity));
-    let tilt = a.kind === "curl" ? state.tilt : 0;
-    let tiltVel = a.kind === "curl" ? tiltVel0 : 0;
-    type Sample = {
-      t: number; x: number; v: number;
-      tilt: number; tiltVel: number; dy: number; flex: number;
-    };
-    const samples: Sample[] = [];
-    const dt = 1 / 240;
-    let t = 0;
-    const push = () => samples.push({
-      t, x, v, tilt, tiltVel,
-      dy: fromDy * Math.exp(-3 * t),
-      flex: Math.min(0.055, Math.max(-0.055, v * 0.016)),
+    // Ease-in-out samples at 60Hz: dense enough that linear
+    // interpolation between keyframes is the curve itself.
+    const ease = (t: number) =>
+      t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+    const steps = 40;
+    const samples = Array.from({ length: steps + 1 }, (_, i) => {
+      const t = i / steps;
+      return { t, x: ease(t) };
     });
-    push();
-    while (t < 2) {
-      for (let i = 0; i < 2; i++) {
-        const acc = omega * omega * (to - x)
-          - 2 * zeta * omega * v;
-        v += acc * dt;
-        x += v * dt;
-        const tiltTarget = a.kind === "curl"
-          ? arc * Math.sin(Math.PI
-            * Math.min(1, Math.max(0, x)))
-          : 0;
-        // Critically damped, as in the drag loop: no crease
-        // oscillation for the shadow to jump with.
-        const tiltAcc = 256 * (tiltTarget - tilt)
-          - 2 * 16 * tiltVel;
-        tiltVel += tiltAcc * dt;
-        tilt += tiltVel * dt;
-        t += dt;
-      }
-      push();
-      if (Math.abs(x - to) < 0.002 && Math.abs(v) < 0.06
-        && Math.abs(tilt) < 0.004) break;
-    }
-    // Land exactly square on the final sample.
-    const last = samples[samples.length - 1];
-    if (last) {
-      last.x = to; last.v = 0; last.tilt = 0;
-      last.tiltVel = 0; last.flex = 0;
-    }
-    const durMs = Math.max(60, t * 1000);
-    settleRef.current = {
-      token, start: performance.now(), pivotY, samples,
-      animations: [],
-    };
+    settleRef.current = { token, animations: [] };
     // Fallback: if the animation stalls (backgrounded
     // webview), still land the page.
     if (settleTimerRef.current !== null) {
@@ -3467,30 +3110,25 @@ function Reader({ initial }: { initial: Settings }) {
     settleTimerRef.current = setTimeout(() => {
       settleTimerRef.current = null;
       if (settleTokenRef.current !== token) return;
-      if (!animRef.current?.settling) return;
+      if (!animRef.current || animRef.current.finishing) return;
       finish();
-    }, durMs + 200);
-    setAnim({ ...a, settling: true, commit });
+    }, TURN_MS + 250);
+    turnStateRef.current.progress = 0;
+    setAnim(a);
     const startAnimations = (): boolean => {
       if (settleTokenRef.current !== token) return true;
       const layers = getTurnLayers(a);
       if (!layers || layers.length === 0) return false;
-      const first = samples[0];
-      if (first) {
-        applyProgress(a, first.x, first.tilt, pivotY,
-          first.dy, first.flex, first.v);
-      }
+      applyProgress(a, 0);
       if (layers.some(({ el }) => typeof el.animate !== "function")) {
         return false;
       }
       const animations: Animation[] = [];
       for (const { el, role } of layers) {
         const frames = samples.map((sample) => {
-          const geom = turnGeometry(
-            a.dir, sample.x, bodyW, sample.tilt, pivotY,
-            sample.flex);
+          const geom = turnGeometry(a.dir, sample.x, bodyW);
           const style = turnLayerStyle(role, a.dir, geom, bodyW);
-          const frame: Keyframe = { offset: sample.t / t };
+          const frame: Keyframe = { offset: sample.t };
           if (style.transform !== undefined) {
             frame.transform = style.transform;
           }
@@ -3501,7 +3139,7 @@ function Reader({ initial }: { initial: Settings }) {
         });
         try {
           animations.push(el.animate(frames, {
-            duration: durMs, easing: "linear", fill: "forwards",
+            duration: TURN_MS, easing: "linear", fill: "forwards",
           }));
         } catch {
           animations.forEach((created) => {
@@ -3512,39 +3150,24 @@ function Reader({ initial }: { initial: Settings }) {
       }
       if (settleRef.current?.token === token) {
         settleRef.current.animations = animations;
-        settleRef.current.start = performance.now();
       }
       animations[0]?.finished.then(
-        () => finish(), () => { /* cancelled by a grab */ });
+        () => finish(), () => { /* cancelled by a jump */ });
       return true;
     };
     if (!startAnimations()) {
-      // The stack mounts with the settling state (a
-      // programmatic turn); start on the next frame, once it
-      // exists — or step the samples in rAF where WAAPI is
-      // unavailable, so the physics is the same either way.
+      // The stack mounts with the anim state; start on the
+      // next frame once it exists, or step the samples in rAF
+      // where WAAPI is unavailable.
       rafRef.current = requestAnimationFrame(() => {
         if (settleTokenRef.current !== token) return;
         if (startAnimations()) return;
         const start = performance.now();
-        if (settleRef.current?.token === token) {
-          settleRef.current.start = start;
-        }
         const step = (now: number) => {
           if (settleTokenRef.current !== token) return;
-          const elapsed = (now - start) / 1000;
-          let sample = samples[samples.length - 1];
-          for (const candidate of samples) {
-            if (candidate.t >= elapsed) {
-              sample = candidate;
-              break;
-            }
-          }
-          if (sample) {
-            applyProgress(a, sample.x, sample.tilt, pivotY,
-              sample.dy, sample.flex, sample.v);
-          }
-          if (elapsed < t) {
+          const elapsed = (now - start) / TURN_MS;
+          applyProgress(a, ease(Math.min(1, elapsed)));
+          if (elapsed < 1) {
             rafRef.current = requestAnimationFrame(step);
           } else {
             finish();
@@ -3555,30 +3178,38 @@ function Reader({ initial }: { initial: Settings }) {
     }
   }, [applyPos, applyProgress, bodyW, getTurnLayers]);
 
+  // Snapshot the live scroll offsets of the page being left,
+  // straight from the DOM, before the turn mounts its copies:
+  // scroll events alone can lag a momentum scroll, and a copy
+  // mounted from a stale record is what sent the scrolled page
+  // back to its beginning before it turned.
+  const snapshotScroll = useCallback(() => {
+    const seen = new Set<string>();
+    bodyRef.current
+      ?.querySelectorAll<HTMLElement>(
+        `[data-scroll-key="${currentKey}"]`)
+      .forEach((el) => {
+        const role = el.dataset.scrollRole;
+        if (!role || seen.has(role)) return;
+        seen.add(role);
+        scrollMapRef.current.set(`${currentKey}:${role}`, el.scrollTop);
+      });
+  }, [currentKey]);
+
   const turn = useCallback((dir: 1 | -1) => {
     if (animRef.current || drawer) return;
+    const p = posRef.current;
+    const target = dir === 1 ? nextPos(p) : prevPos(p);
+    if (!target) return;
+    snapshotScroll();
     // A highlight left by Look Up / Translate anchors in the
     // resting copy; left live it rides over the turning leaf
     // and the browser autoscrolls copies to keep it visible.
     window.getSelection()?.removeAllRanges();
-    const p = posRef.current;
-    const target = dir === 1 ? nextPos(p) : prevPos(p);
-    if (!target) return;
     const kind = p.mode === "spread" && target.mode === "spread"
       ? "curl" : "slide";
-    const state = turnStateRef.current;
-    state.progress = 0;
-    state.tilt = 0;
-    state.dy = 0;
-    state.flex = 0;
-    state.vel = 0;
-    // Pulled from a little below the middle, as a hand does,
-    // and thrown with a hand's impulse so the spring leaves
-    // at speed instead of gathering from rest.
-    state.pivotY = (bodySize.h || 600) * 0.62;
-    settle({ dir, target, kind, settling: true, rubber: false },
-      true, 1.1, kind === "curl" ? dir * 0.07 : 0);
-  }, [nextPos, prevPos, settle, drawer, bodySize.h]);
+    settle({ dir, target, kind });
+  }, [nextPos, prevPos, settle, drawer, snapshotScroll]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -3619,24 +3250,17 @@ function Reader({ initial }: { initial: Settings }) {
     };
   }, [anim]);
 
-  // Swipe: the page turn is tied continuously to the finger in
-  // both axes, through springs. Horizontal travel sweeps the
-  // fold (drag left reveals the next page, drag right the
-  // previous; crossing back over the start point flips
-  // direction mid-drag, pausing holds the leaf still,
-  // reversing retraces it), and vertical travel tilts the fold
-  // around the grab height (see dragTilt). The leaf springs
-  // after the hand with a few tens of milliseconds of lag —
-  // stiff enough to feel attached, loose enough that the
-  // crease angle, the pivot and the paper bend (flex, from
-  // the leaf's own speed) trail and overshoot like the sheet
-  // in the reader's iOS curl video instead of moving as a
-  // rigid card. Release commits or cancels by where the
-  // finger's velocity projects the leaf, and the settle
-  // spring carries that velocity home. The scroll panes have
-  // touch-action: pan-y, so vertical movement scrolls the
-  // text (and cancels this drag) while horizontal movement
-  // turns the page.
+  // Swipe: the standard e-reader gesture. The touch is only
+  // watched; it never moves the leaf. Vertical travel first
+  // locks the touch to native scrolling (touch-action: pan-y
+  // hands it to the browser, which cancels the pointer), a
+  // long press belongs to selection, and horizontal travel
+  // past the threshold — clearly more horizontal than vertical
+  // — fires the fixed turn once. Edge tap and arrow keys fire
+  // the same turn. No pointer capture is taken, so a native
+  // Look Up / Translate / Copy sheet stealing the gesture can
+  // leave nothing stuck behind.
+  const SWIPE_PX = 48;
   const hasSelection = () => {
     const sel = window.getSelection();
     return !!sel && !sel.isCollapsed && sel.toString().length > 0;
@@ -3654,9 +3278,9 @@ function Reader({ initial }: { initial: Settings }) {
   // line's top corners and the last line's bottom corners
   // (which corner is start vs end flips with the text
   // direction, so all four are checked). A touch landing on
-  // one is dragging the selection wider or narrower and is
-  // never a page turn; a touch anywhere else — including on
-  // the highlighted words themselves — may still swipe.
+  // one is dragging the selection and is never a page turn; a
+  // touch anywhere else — including on the highlighted words
+  // themselves — may still swipe.
   const touchOnSelectionHandle = (x: number, y: number) => {
     const rects = selectionRects();
     const first = rects[0];
@@ -3675,196 +3299,38 @@ function Reader({ initial }: { initial: Settings }) {
       x >= rect.left - 4 && x <= rect.right + 4
       && y >= rect.top - 4 && y <= rect.bottom + 4);
 
-  // The drag loop: one write per display frame, springing the
-  // leaf toward the finger's predicted position. Pointer moves
-  // only record samples; writing transforms in the move event
-  // painted at the touch hardware's phase against the display
-  // refresh and juddered, where scrolling — compositor-paced
-  // — did not. Predicting the finger ~18ms ahead along its
-  // regressed horizontal velocity cancels the spring's lag
-  // and the input latency together, so the leaf stays under
-  // the hand. The vertical travel is never predicted: it only
-  // tilts the crease, and the regressed vertical velocity is
-  // noisy enough that predicting with it threw the tilt and
-  // pivot — and with them the shadow — back and forth over
-  // the letters while dragging up and down mid-turn. It is
-  // low-passed instead (dySmooth below).
-  const startDragLoop = (drag: DragState) => {
-    if (drag.loopOn) return;
-    drag.loopOn = true;
-    drag.lastFrame = performance.now();
-    const frame = (now: number) => {
-      if (dragRef.current !== drag || !drag.active) {
-        drag.loopOn = false;
-        return;
-      }
-      const dt = Math.min(0.05,
-        Math.max(0.001, (now - drag.lastFrame) / 1000));
-      drag.lastFrame = now;
-      const recent = drag.samples.filter((sample) => sample.t >= now - 110);
-      const { vx } = sampleVelocity(recent);
-      const clamp = (v: number, limit: number) =>
-        Math.min(limit, Math.max(-limit, v));
-      const predX = drag.latestX + clamp(vx * 18, 34);
-      const dx = drag.baseDx + (predX - drag.startX);
-      const dy = drag.baseDy + (drag.latestY - drag.startY);
-      // The vertical travel the tilt and pivot actually follow:
-      // low-passed with a ~60ms time constant, so touch-sample
-      // jitter and quick up/down reversals ease the crease
-      // around instead of snapping its shadow across the
-      // letters, while a sustained drag up or down still tilts
-      // the fold the full amount a breath behind the hand.
-      drag.dySmooth += (dy - drag.dySmooth)
-        * (1 - Math.exp(-dt / 0.06));
-      const dyTilt = drag.dySmooth;
-      // Direction follows the finger's signed displacement:
-      // dragging back across the start flips to the other
-      // page. The activation travel is subtracted (and the
-      // remaining travel rescaled to the full width), so the
-      // leaf lifts from flat under the finger instead of
-      // jumping to where the finger already is; crossing
-      // back, it settles flat through the same dead zone
-      // before lifting the other way. Signed q carries the
-      // spring through flat with no seam at the flip.
-      const p = posRef.current;
-      const dir: 1 | -1 = dx < 0 ? 1
-        : dx > 0 ? -1 : (animRef.current?.dir ?? 1);
-      const target = dir === 1 ? nextPos(p) : prevPos(p);
-      const kind = target && p.mode === "spread"
-        && target.mode === "spread" ? "curl" : "slide";
-      const next: Anim = {
-        dir, target: target ?? p, kind,
-        settling: false, rubber: !target,
-      };
-      const travel = Math.max(0, Math.abs(dx) - drag.threshold);
-      // At the book's ends the leaf resists like rubber: it
-      // gives at first, then stiffens, and never lifts far
-      // however hard it is pulled (the iOS rubber-band curve).
-      const magnitude = next.rubber
-        ? (travel * bodyW * 0.28) / (bodyW + 0.28 * travel) / bodyW
-        : Math.min(1, travel / Math.max(1, bodyW - drag.threshold));
-      const qTarget = dir === 1 ? magnitude : -magnitude;
-      const prev = animRef.current;
-      if (!prev || prev.dir !== next.dir || prev.kind !== next.kind
-        || prev.rubber !== next.rubber
-        || prev.target.spread !== next.target.spread
-        || prev.target.mode !== next.target.mode
-        || prev.target.part !== next.target.part
-        || prev.target.sub !== next.target.sub) {
-        setAnim(next);
-      }
-      // The crease tilts with the finger's vertical travel
-      // around the grab height, the pivot itself drifting
-      // with the hand. Readings slide plainly, no tilt.
-      const bodyH = bodySize.h || 600;
-      const pivotTarget = Math.min(bodyH + 40, Math.max(-40,
-        drag.grabY + dyTilt * 0.6));
-      // Springs, substepped at 240Hz so a dropped frame
-      // cannot make the stiff leaf spring unstable. The leaf
-      // spring is near-critically damped (attached, a breath
-      // of overshoot); tilt and pivot are looser and critically
-      // damped, so the crease flexes after the hand without
-      // oscillating around it — the old underdamped tilt
-      // (zeta 0.8) and stiff pivot (omega 30) swung the shadow
-      // back and forth over the text whenever the hand
-      // reversed vertically.
-      const steps = Math.max(1, Math.round(dt * 240));
-      const h = dt / steps;
-      for (let i = 0; i < steps; i++) {
-        const qAcc = 3600 * (qTarget - drag.q)
-          - 2 * 0.94 * 60 * drag.qVel;
-        drag.qVel += qAcc * h;
-        drag.q += drag.qVel * h;
-        const tiltTarget = kind === "curl"
-          ? dragTilt(dir, dyTilt, travel, Math.abs(drag.q), bodyW)
-          : 0;
-        const tiltAcc = 256 * (tiltTarget - drag.tilt)
-          - 2 * 16 * drag.tiltVel;
-        drag.tiltVel += tiltAcc * h;
-        drag.tilt += drag.tiltVel * h;
-        const pivotAcc = 400 * (pivotTarget - drag.pivot)
-          - 2 * 20 * drag.pivotVel;
-        drag.pivotVel += pivotAcc * h;
-        drag.pivot += drag.pivotVel * h;
-        const towardVel = dir === 1 ? drag.qVel : -drag.qVel;
-        const flexTarget = clamp(towardVel * 0.016, 0.055);
-        drag.flex += (flexTarget - drag.flex)
-          * (1 - Math.exp(-10 * h));
-      }
-      const velToward = dir === 1 ? drag.qVel : -drag.qVel;
-      applyProgress(next, Math.abs(drag.q), drag.tilt,
-        drag.pivot, dyTilt, drag.flex, velToward);
-      // Park the loop once the finger has been still and the
-      // springs have settled: a held leaf needs no frame work,
-      // and a drag whose pointer-up was lost must not spin a
-      // rAF loop (and its transform writes) forever. The next
-      // pointer move restarts it (see onPointerMove).
-      if (now - drag.lastMoveAt > 150
-        && Math.abs(dy - drag.dySmooth) < 0.5
-        && Math.abs(drag.q - qTarget) < 0.001
-        && Math.abs(drag.qVel) < 0.01
-        && Math.abs(drag.tiltVel) < 0.01
-        && Math.abs(drag.pivotVel) < 1) {
-        drag.loopOn = false;
-        return;
-      }
-      dragLoopRef.current = requestAnimationFrame(frame);
-    };
-    dragLoopRef.current = requestAnimationFrame(frame);
-  };
-
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (drawer) return;
-    // No pinch gesture: a second finger landing while one is
-    // already down is ignored by the drag guard below (and
-    // its lift-off suppressed as a click), so two fingers can
-    // neither resize the text nor turn the page; A−/A+ is the
-    // only size control.
+    if (drawer || animRef.current) return;
+    // Words are selectable: a mouse drag selects text (page
+    // turn by edge tap or arrow keys).
+    if (e.pointerType === "mouse") return;
     if (dragRef.current) {
-      // A second finger while one drags is ignored — unless the
-      // recorded drag is stale, its pointer-up lost (system
-      // gesture, selection callout, webview interruption):
-      // keeping it would refuse every later touch and freeze
-      // page turning for the rest of the session.
-      const stale = performance.now() - dragRef.current.lastMoveAt > 1200;
+      // A second finger is ignored (no pinch: A−/A+ is the
+      // only size control), and neither lift-off may read as
+      // an edge tap — unless the recorded touch is stale, its
+      // pointer-up lost to a system gesture or native sheet,
+      // in which case keeping it would refuse every later
+      // touch and freeze turning for the session.
+      const stale =
+        performance.now() - dragRef.current.lastMoveAt > 1200;
       if (!stale) {
-        // A second finger: ignored, and neither finger's
-        // lift-off may read as an edge tap.
         if (e.pointerId !== dragRef.current.id) {
           suppressClickRef.current = Date.now();
         }
         return;
       }
-      const oldDrag = dragRef.current;
-      oldDrag.loopOn = false;
-      cancelAnimationFrame(dragLoopRef.current);
       dragRef.current = null;
-      try {
-        if (bodyRef.current?.hasPointerCapture?.(oldDrag.id)) {
-          bodyRef.current.releasePointerCapture(oldDrag.id);
-        }
-      } catch { /* capture already gone */ }
-      bodyRef.current?.removeAttribute("data-turning");
-      if (animRef.current && !animRef.current.settling) {
-        turnStateRef.current.progress = 0;
-        setAnim(null);
-      }
     }
-    // Words are selectable: a mouse drag selects text (page turn by
-    // edge tap or arrow keys). A touch that starts on a selection
-    // handle belongs to the selection, never to the page turn.
+    // A touch on a selection handle belongs to the selection.
     // Any other touch that starts with a live selection — the
-    // highlight Look Up, Translate or Copy leaves behind —
-    // is recorded as a
-    // possible page turn instead of being discarded: discarding
-    // it froze page turning after every look-up, because a
-    // swipe does not dismiss the highlight the way a tap does,
-    // so the next swipe was discarded too, and every one after
-    // it. Now the swipe clears the highlight as it activates
-    // (see onPointerMove) and a tap away from the words
-    // dismisses it (see endDragAt); the highlight itself, its
-    // handles and the native menu are untouched until then.
-    if (e.pointerType === "mouse") return;
+    // highlight Look Up, Translate or Copy leaves behind — is
+    // recorded as a possible swipe instead of being discarded:
+    // discarding it froze page turning after every look-up,
+    // because a swipe does not dismiss the highlight the way a
+    // tap does. Now the swipe clears the highlight as it fires
+    // and a tap away from the words dismisses it; the
+    // highlight, its handles and the native menu are untouched
+    // until then.
     let fromSelection = false;
     let selectionText: string | undefined;
     let startedOnSelection = false;
@@ -3877,124 +3343,55 @@ function Reader({ initial }: { initial: Settings }) {
       selectionText = window.getSelection()?.toString();
       startedOnSelection = touchOnSelection(e.clientX, e.clientY);
     }
-    const rect = bodyRef.current?.getBoundingClientRect();
-    const grabY = rect ? e.clientY - rect.top : (bodySize.h || 600) / 2;
-    const current = animRef.current;
-    // Edge tap only: no grabbing/swiping the leaf, even mid-turn.
-    if (current) return;
     dragRef.current = {
       id: e.pointerId, startX: e.clientX, startY: e.clientY,
-      baseDx: 0, baseDy: 0, grabY,
-      lastX: e.clientX, active: false, threshold: 14,
-      samples: [{ x: e.clientX, y: e.clientY, t: e.timeStamp }],
       latestX: e.clientX, latestY: e.clientY,
-      dySmooth: 0,
-      lastMoveAt: performance.now(),
-      q: 0, qVel: 0, tilt: 0, tiltVel: 0,
-      pivot: grabY, pivotVel: 0, flex: 0,
-      loopOn: false, lastFrame: 0,
       fromSelection, selectionText, startedOnSelection,
-      axis: "none", downAt: performance.now(),
+      axis: "none", fired: false,
+      downAt: performance.now(), lastMoveAt: performance.now(),
     };
   };
+
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
-    if (!drag || e.pointerId !== drag.id) return;
-    // Every point the hardware reported since the last event,
-    // with its own timestamp, for the velocity regression; the
-    // drag loop places the leaf each frame from the freshest
-    // of them, predicted a frame ahead horizontally.
-    const coalesced = e.nativeEvent.getCoalescedEvents?.() ?? [];
-    const points = coalesced.length > 0 ? coalesced : [e.nativeEvent];
-    for (const point of points) {
-      drag.samples.push({
-        x: point.clientX, y: point.clientY, t: point.timeStamp,
-      });
-    }
-    const lastPoint = points[points.length - 1] ?? e.nativeEvent;
-    const now = lastPoint.timeStamp;
-    while (drag.samples.length > 2
-      && (drag.samples[0]?.t ?? now) < now - 110) {
-      drag.samples.shift();
-    }
-    drag.latestX = lastPoint.clientX;
-    drag.latestY = lastPoint.clientY;
+    if (!drag || e.pointerId !== drag.id || drag.fired) return;
+    drag.latestX = e.clientX;
+    drag.latestY = e.clientY;
     drag.lastMoveAt = performance.now();
-    drag.lastX = lastPoint.clientX;
-    if (!drag.active) {
-      const dx = drag.baseDx + (lastPoint.clientX - drag.startX);
-      const dy = drag.baseDy + (lastPoint.clientY - drag.startY);
-      // Gesture axis lock, decided by the first clear
-      // movement and never revisited for this touch. Vertical
-      // first is a scroll (or a selection being extended):
-      // it must never lift the leaf, however much horizontal
-      // drift follows — that drift, released, was turning
-      // the page by itself after scrolling down. Horizontal
-      // first is a page turn; vertical travel after that
-      // only tilts the crease.
-      if (drag.axis === "none") {
-        if (Math.abs(dy) >= 12 && Math.abs(dy) >= Math.abs(dx)) {
-          drag.axis = "vertical";
-        }
-        // Horizontal swipe page turn disabled (freezes): axis
-        // never locks horizontal, leaf never lifts on swipe.
-        // Edge tap / arrow keys turn; vertical scroll and
-        // text selection/Translate/Look Up/Copy unaffected.
-      }
-      if (drag.axis !== "horizontal") {
-        // A long press has turned this touch into a selection
-        // (the finger held, then dragged to extend it): hand
-        // the gesture over to the selection and abandon the
-        // page turn. A touch that merely began with a
-        // highlight already live — the leftover of Translate,
-        // Look Up or Copy — keeps its chance to swipe below.
-        if (hasSelection()
-          && (!drag.fromSelection
-            || window.getSelection()?.toString()
-              !== drag.selectionText)) {
-          drag.loopOn = false;
-          cancelAnimationFrame(dragLoopRef.current);
-          bodyRef.current?.removeAttribute("data-turning");
-          dragRef.current = null;
-          selectionTouchRef.current = e.pointerId;
-        }
-        return;
-      }
-      // Horizontal proved first, so this touch is a swipe
-      // even if the browser already started extending the
-      // leftover highlight under it (the selection text
-      // changing used to abandon the turn here, and the
-      // swipe dragged a huge selection across the page
-      // instead). The one exception: a selection created by
-      // a long press during this same touch, held long
-      // enough to be deliberate, then dragged sideways to
-      // extend it — that stays the selection's.
-      if (!drag.fromSelection && hasSelection()
-        && performance.now() - drag.downAt > 400) {
-        drag.loopOn = false;
-        cancelAnimationFrame(dragLoopRef.current);
-        bodyRef.current?.removeAttribute("data-turning");
-        dragRef.current = null;
-        selectionTouchRef.current = e.pointerId;
-        return;
-      }
-      drag.active = true;
-      // While the leaf is up, text selection is locked out
-      // (see theme.css): a selection starting mid-turn is
-      // what froze the turn after Translate/Look Up/Copy.
-      bodyRef.current?.setAttribute("data-turning", "true");
-      // The swipe has proved itself horizontal: any leftover
-      // highlight goes and the leaf turns under the finger,
-      // instead of the highlight silently vetoing the turn.
-      clearSelection();
-      try { bodyRef.current?.setPointerCapture(e.pointerId); } catch { /* noop */ }
+    if (drag.axis === "vertical") return;
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+    // Vertical first is a scroll (or a selection being
+    // extended): this touch can never turn the page, however
+    // much horizontal drift follows.
+    if (Math.abs(dy) >= 12 && Math.abs(dy) >= Math.abs(dx)) {
+      drag.axis = "vertical";
+      return;
     }
-    startDragLoop(drag);
+    // A long press has turned this touch into a selection:
+    // hand the gesture over and abandon the swipe. A touch
+    // that merely began with a leftover highlight keeps its
+    // chance to swipe below.
+    if (!drag.fromSelection && hasSelection()
+      && performance.now() - drag.downAt > 400) {
+      dragRef.current = null;
+      selectionTouchRef.current = e.pointerId;
+      return;
+    }
+    // Horizontal past the threshold, clearly horizontal: fire
+    // the fixed turn once. turn() snapshots the scroll offsets
+    // and clears any leftover highlight first.
+    if (Math.abs(dx) >= SWIPE_PX
+      && Math.abs(dx) >= Math.abs(dy) * 1.35) {
+      drag.fired = true;
+      suppressClickRef.current = Date.now();
+      turn(dx < 0 ? 1 : -1);
+    }
   };
+
   const endDragAt = (
-    clientX: number, clientY: number, timeStamp: number,
+    clientX: number, clientY: number,
     cancelled: boolean, pointerId?: number,
-    interrupted = false,
   ) => {
     if (selectionTouchRef.current !== null
       && (pointerId === undefined
@@ -4004,181 +3401,57 @@ function Reader({ initial }: { initial: Settings }) {
     }
     const drag = dragRef.current;
     // An end event for some other pointer (a second finger
-    // lifting, a stale capture echo) must never end this drag.
+    // lifting) must never end this touch.
     if (drag && pointerId !== undefined && drag.id !== pointerId) return;
     dragRef.current = null;
-    // Whatever ended the touch, the turning lock and any
-    // pointer capture go with it — left behind, either one
-    // blocks selection or swallows the next swipe.
-    bodyRef.current?.removeAttribute("data-turning");
-    if (drag) {
-      drag.loopOn = false;
-      cancelAnimationFrame(dragLoopRef.current);
-      try {
-        if (bodyRef.current?.hasPointerCapture?.(drag.id)) {
-          bodyRef.current.releasePointerCapture(drag.id);
-        }
-      } catch { /* capture already gone */ }
-    }
-    if (!drag && animRef.current && !animRef.current.settling
-      && !animRef.current.finishing) {
-      turnStateRef.current.progress = 0;
-      setAnim(null);
-    }
-    if (!drag || !drag.active) {
-      // A tap that began with a highlight live dismisses the
-      // highlight and nothing else — never an edge-tap turn
-      // on the same tap. Tapping the highlighted words
-      // themselves is left to the native menu (it may be
-      // bringing Look Up back); tapping anywhere else clears
-      // the highlight here rather than trusting the browser
-      // to, so the next swipe is never vetoed by a highlight
-      // the reader already dismissed. A cancelled touch was
-      // taken by scrolling or the system, not a dismissal,
-      // so the highlight survives it.
-      if (drag?.fromSelection && !cancelled) {
-        suppressClickRef.current = Date.now();
-        // Only the highlight this touch began with is
-        // dismissed: if a long press during the touch selected
-        // a new word instead, that selection is the reader's
-        // and stays.
-        if (!drag.startedOnSelection
-          && window.getSelection()?.toString()
-            === drag.selectionText) {
-          clearSelection();
-        }
-      }
+    if (!drag) return;
+    const travel = Math.hypot(
+      clientX - drag.startX, clientY - drag.startY);
+    // A fired swipe, a scroll, or any real travel: the
+    // lift-off click must not also read as an edge tap.
+    if (drag.fired || drag.axis === "vertical" || travel > 12) {
+      suppressClickRef.current = Date.now();
       return;
     }
-    suppressClickRef.current = Date.now();
-    const a = animRef.current;
-    if (!a) return;
-    if (a.settling) {
-      if (!settleRef.current) {
-        turnStateRef.current.progress = 0;
-        setAnim(null);
+    // A tap that began with a highlight live dismisses the
+    // highlight and nothing else — never an edge-tap turn on
+    // the same tap. Tapping the highlighted words themselves
+    // is left to the native menu; a cancelled touch was taken
+    // by scrolling or the system, so the highlight survives it.
+    if (drag.fromSelection && !cancelled) {
+      suppressClickRef.current = Date.now();
+      if (!drag.startedOnSelection
+        && window.getSelection()?.toString()
+          === drag.selectionText) {
+        clearSelection();
       }
-      return;
     }
-    const state = turnStateRef.current;
-    applyProgress(a, state.progress, state.tilt, state.pivotY,
-      state.dy, state.flex, state.vel);
-    // Release velocity from the last ~110ms of finger travel,
-    // the lift-off point included, regressed over every
-    // coalesced sample. A finger that paused before lifting has
-    // no recent travel and so no flick, however fast it moved
-    // earlier in the drag.
-    if (!cancelled) {
-      drag.samples.push({ x: clientX, y: clientY, t: timeStamp });
-    }
-    const now = timeStamp;
-    const recent = drag.samples.filter((s) => s.t >= now - 110);
-    const { vx } = sampleVelocity(recent);
-    // Finger velocity in progress/second, positive toward
-    // completing the turn. The settle spring leaves with a
-    // blend of the hand's speed and the leaf's own spring
-    // speed, so the hand-off has no step in either.
-    const fingerVelocity = ((a.dir === 1 ? -vx : vx) * 1000)
-      / Math.max(1, bodyW);
-    const velocity = cancelled
-      ? state.vel
-      : 0.65 * fingerVelocity + 0.35 * state.vel;
-    // Commit by projection, as paging scroll views do: where
-    // the leaf would coast in the next fifth of a second
-    // decides. A slow drag past a third still turns; a short
-    // fast flick turns; a leaf dragged most of the way but
-    // flicked back hard cancels and settles home instead of
-    // being dragged through against the hand.
-    // Net travel decides what the gesture was, whatever the
-    // leaf is doing: a touch that travelled mostly vertically
-    // was a scroll and must never commit a turn on release.
-    const netDx = drag.baseDx + (clientX - drag.startX);
-    const netDy = drag.baseDy + (clientY - drag.startY);
-    const verticalGesture = drag.axis !== "horizontal"
-      || (Math.abs(netDy) > Math.abs(netDx) * 1.5
-        && state.progress < 0.55);
-    // A pointercancel after the axis locked horizontal — the
-    // scroll pane or a leftover selection taking the gesture
-    // over mid-turn — is a release, not a veto: a leaf already
-    // lifted past a third lands instead of snapping home,
-    // which was the repeated failed swipe after Translate.
-    // An interruption (blur, backgrounding, the native sheet)
-    // still settles home.
-    const releaseVelocity = cancelled ? state.vel : fingerVelocity;
-    const projected = state.progress + releaseVelocity * 0.2;
-    const commit = !interrupted && !a.rubber && !verticalGesture
-      && (!cancelled || state.progress >= 0.34)
-      && (projected > 0.34
-        || (state.progress > 0.55 && releaseVelocity > -0.8));
-    settle(a, commit, velocity, 0, drag.tiltVel);
   };
   const endDrag = (
     e: ReactPointerEvent<HTMLDivElement>, cancelled: boolean,
   ) => {
-    endDragAt(e.clientX, e.clientY, e.timeStamp, cancelled,
-      e.pointerId);
-  };
-  const onLostPointerCapture = (
-    e: ReactPointerEvent<HTMLDivElement>,
-  ) => {
-    // lostpointercapture bubbles, and it fires on the element
-    // LOSING capture — which, at swipe activation, is the text
-    // element the touch implicitly captured to, losing it to
-    // this surface when onPointerMove calls setPointerCapture.
-    // Ending the drag on that event cancelled every swipe the
-    // moment it activated (only edge taps still turned). Only
-    // a loss BY this surface, for the drag still recorded,
-    // is a genuine steal (Look Up / Translate / Share sheet);
-    // the echo after pointerup finds no drag and is ignored.
-    if (e.target !== e.currentTarget) return;
-    if (dragRef.current?.id !== e.pointerId) return;
-    endDrag(e, true);
+    endDragAt(e.clientX, e.clientY, cancelled, e.pointerId);
   };
 
-  // A pointer-up that never reaches the page body — lifted over
-  // the header, taken by a system gesture, the webview
-  // backgrounded mid-swipe — must still end the drag. Left
-  // recorded, it refused every later touch (onPointerDown
-  // stands down while a drag exists) and page turning froze
-  // for the rest of the session. The body's own handlers run
-  // first when they do fire; these then find no drag.
+  // A pointer-up that never reaches the page body — lifted
+  // over the header, taken by a system gesture, the webview
+  // backgrounded — must still end the watched touch, or it
+  // would refuse every later touch. Interruptions (native
+  // selection callout, page hidden, blur) likewise just drop
+  // the watched touch; the fixed turn animation, if one is
+  // running, is unaffected and lands on its own fallback.
   const endDragRef = useRef(endDragAt);
   endDragRef.current = endDragAt;
   useEffect(() => {
     const onUp = (e: PointerEvent) => {
-      if (selectionTouchRef.current === e.pointerId) {
-        selectionTouchRef.current = null;
-        suppressClickRef.current = Date.now();
-      }
-      if (dragRef.current && e.pointerId === dragRef.current.id) {
-        endDragRef.current(e.clientX, e.clientY, e.timeStamp,
-          false, e.pointerId);
-      }
+      endDragRef.current(e.clientX, e.clientY, false, e.pointerId);
     };
     const onCancel = (e: PointerEvent) => {
-      if (selectionTouchRef.current === e.pointerId) {
-        selectionTouchRef.current = null;
-        suppressClickRef.current = Date.now();
-      }
-      if (dragRef.current && e.pointerId === dragRef.current.id) {
-        endDragRef.current(e.clientX, e.clientY, e.timeStamp,
-          true, e.pointerId);
-      }
+      endDragRef.current(e.clientX, e.clientY, true, e.pointerId);
     };
     const onInterrupt = () => {
-      const drag = dragRef.current;
-      if (drag) {
-        endDragRef.current(
-          drag.latestX, drag.latestY, performance.now(), true,
-          drag.id, true);
-      }
-      bodyRef.current?.removeAttribute("data-turning");
+      dragRef.current = null;
       selectionTouchRef.current = null;
-      const a = animRef.current;
-      if (a && !a.settling && !a.finishing && !dragRef.current) {
-        turnStateRef.current.progress = 0;
-        setAnim(null);
-      }
     };
     // No pinch at all: iOS Safari's own pinch-zoom gesture is
     // refused too, so two fingers do nothing to the page (the
@@ -4188,25 +3461,15 @@ function Reader({ initial }: { initial: Settings }) {
     const onVisibility = () => {
       if (document.hidden) onInterrupt();
     };
-    // The native selection callout (contextmenu), the page
-    // being hidden (pagehide) and a selection appearing
-    // mid-drag all take the gesture away from the page:
-    // end the drag and reset the curl instead of leaving
-    // it recorded against the next touch. A selection that
-    // is merely the leftover highlight the touch began
-    // with does not interrupt — that swipe must still turn.
+    // A new selection appearing during a watched touch (a long
+    // press) hands the gesture to the selection. The leftover
+    // highlight a swipe began with does not interrupt it.
     const onSelectionChange = () => {
       const drag = dragRef.current;
-      if (!drag) return;
+      if (!drag || drag.fired || drag.fromSelection) return;
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed || sel.toString().length === 0) return;
-      // Once the turn is active it owns the gesture (selection
-      // is locked out by data-turning); a selectionchange then
-      // must not cancel the swipe. Before activation, a new
-      // selection appearing still interrupts as before.
-      if (!drag.active && sel.toString() !== drag.selectionText) {
-        onInterrupt();
-      }
+      onInterrupt();
     };
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onCancel);
@@ -4226,23 +3489,6 @@ function Reader({ initial }: { initial: Settings }) {
       document.removeEventListener("gesturestart", onGestureStart);
     };
   }, []);
-
-  // Watchdog: if an active non-settling turn ever loses its drag
-  // ref (e.g., swallowed pointerup/cancel during a native Look Up
-  // or Translate sheet), clear it so turnScrollLock and invisible
-  // page state can never stay frozen.
-  useEffect(() => {
-    if (!anim || anim.settling || anim.finishing) return;
-    const id = setTimeout(() => {
-      if (!dragRef.current && animRef.current
-        && !animRef.current.settling && !animRef.current.finishing) {
-        bodyRef.current?.removeAttribute("data-turning");
-        turnStateRef.current.progress = 0;
-        setAnim(null);
-      }
-    }, 400);
-    return () => clearTimeout(id);
-  }, [anim]);
 
   // A+/A− enlarges the type itself, in the category being read only:
   // Qorbono, Readings and the English-only and Arabic-only layouts
@@ -4403,7 +3649,7 @@ function Reader({ initial }: { initial: Settings }) {
   // re-running this then wrote scroll positions across every
   // copy of the page in the landing frame.
   const animStackKey = anim
-    ? `${anim.dir}:${anim.kind}:${posKeyOf(anim.target)}:${anim.rubber}`
+    ? `${anim.dir}:${anim.kind}:${posKeyOf(anim.target)}`
     : "";
   useLayoutEffect(() => {
     bodyRef.current
@@ -5109,11 +4355,9 @@ function Reader({ initial }: { initial: Settings }) {
   );
   const targetNode = !anim
     ? null
-    : anim.rubber
-      ? currentNode
-      : anim.dir === 1
-        ? nextNode ?? currentNode
-        : prevNode ?? currentNode;
+    : anim.dir === 1
+      ? nextNode ?? currentNode
+      : prevNode ?? currentNode;
   stackNodesRef.current = { current: currentNode, target: targetNode };
 
   // The measurer's DOM, memoised with its groups: reconciling
@@ -5145,9 +4389,8 @@ function Reader({ initial }: { initial: Settings }) {
 
   // While a committing leaf settles, the target page is what
   // is on screen; the label names it at once instead of
-  // lagging on the section being left until the spring ends.
-  const indicatorPos = anim?.commit
-    && (anim.settling || anim.finishing) ? anim.target : pos;
+  // lagging on the section being left until the turn ends.
+  const indicatorPos = anim ? anim.target : pos;
   const indicatorSection = pageSection(indicatorPos);
   const indicator = indicatorPos.mode === "reading"
     ? (indicatorPos.part === 0 ? "Epistle" : "Gospel")
@@ -5241,7 +4484,6 @@ function Reader({ initial }: { initial: Settings }) {
         onPointerMove={onPointerMove}
         onPointerUp={(e) => endDrag(e, false)}
         onPointerCancel={(e) => endDrag(e, true)}
-        onLostPointerCapture={onLostPointerCapture}
         onClick={(e) => {
           if ((e.target as HTMLElement).closest("button")) return;
           if (Date.now() - suppressClickRef.current < 350) return;
@@ -5277,9 +4519,6 @@ function Reader({ initial }: { initial: Settings }) {
             anim={anim}
             width={bodyW}
             progress={turnStateRef.current.progress}
-            tilt={turnStateRef.current.tilt}
-            pivotY={turnStateRef.current.pivotY}
-            flex={turnStateRef.current.flex}
             stackRef={turnStackRef}
             current={anim.finishing && frozenStackRef.current
               ? frozenStackRef.current.current : currentNode}
@@ -5458,11 +4697,17 @@ function PairPage({
   const driverRef = useRef<HTMLDivElement>(null);
   const arContentRef = useRef<HTMLDivElement>(null);
   const enContentRef = useRef<HTMLDivElement>(null);
-  const initialRef = useRef(initialScroll);
+  // Read the live scroll record at mount, not the memoised
+  // node's initialScroll prop: a copy mounted by a turn must
+  // stand where the reader actually left the page, or the
+  // turning leaf shows the page back at its beginning.
+  const liveInitial =
+    scrollStore.get(`${scrollKey}:pair`) ?? initialScroll;
+  const initialRef = useRef(liveInitial);
   // This copy's held scroll position while a turn is up (see
   // turnScrollLock): updated by every unlocked scroll, so the
   // lock holds the copy exactly where the reader left it.
-  const heldTopRef = useRef(initialScroll);
+  const heldTopRef = useRef(liveInitial);
 
   // With scroll-driven animations the compositor moves the halves
   // (theme.css .pair-content); JavaScript transform writes would
@@ -5537,7 +4782,7 @@ function PairPage({
   const pairRange = snapPx(Math.max(0, contentH - halfH));
   const pairSteps = Math.max(1,
     Math.round(pairRange * (window.devicePixelRatio || 1)));
-  const initialTransform = `translate3d(0, ${-snapPx(initialScroll)}px, 0)`;
+  const initialTransform = `translate3d(0, ${-snapPx(initialRef.current)}px, 0)`;
 
   const unitNodes = (arabic: boolean): ReactNode[] =>
     units.map((unit, ui) => {
@@ -5671,19 +4916,14 @@ function PairPage({
   );
 }
 
-// Page-turn stack. The fold sweeps with the finger's horizontal
-// travel and tilts, damped, with its vertical travel around the
-// grab height (see turnGeometry/dragTilt) — a straight swipe is
-// the plain perpendicular turn, one straight fold, the back of
-// the leaf showing faint mirrored text, the next page revealed
-// underneath. Every layer is opaque — solid paper backgrounds,
+// Page-turn stack for the fixed turn animation: one straight
+// fold sweeps across, the back of the leaf showing faint
+// mirrored text, the next page revealed underneath. Every layer is opaque — solid paper backgrounds,
 // no drop-shadow filters, no see-through leaf; only the fold
 // shading is a translucent gradient laid over solid paper.
 // Geometry is written straight to each layer's own transform by
-// role (data-turn), so the leaf pauses, reverses and flips
-// direction with the drag and a frame touches nothing else.
-// Readings use a plain slide that follows the finger the same
-// way, no turn.
+// role (data-turn), so a frame touches nothing else. Readings
+// use a plain slide on the same fixed animation, no turn.
 //
 // Smoothness: nothing in the stack repaints while it moves. The
 // leaf's front and back are clipped by nested transform windows
@@ -5780,15 +5020,14 @@ function ShadeStrip({ role, dir, geom, pageWidth, width, background, zIndex }: {
 }
 
 function TurnStack({
-  anim, width, progress, tilt, pivotY, flex, stackRef,
+  anim, width, progress, stackRef,
   current, target,
 }: {
   anim: Anim; width: number; progress: number;
-  tilt: number; pivotY: number; flex: number;
   stackRef: React.RefObject<HTMLDivElement | null>;
   current: ReactNode; target: ReactNode;
 }) {
-  const geom = turnGeometry(anim.dir, progress, width, tilt, pivotY, flex);
+  const geom = turnGeometry(anim.dir, progress, width);
   if (anim.kind === "slide") {
     const next = anim.dir === 1;
     return (

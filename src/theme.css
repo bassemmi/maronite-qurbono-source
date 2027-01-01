@@ -192,8 +192,8 @@ body {
 /* While a page turn stack is up, no copy of the page may
    scroll: the resting copy is pointer-events-none, and the
    stack's copies (leaf front, mirror, target) refuse touch
-   scrolling, so a vertical drag mid-turn tilts the crease
-   instead of scrolling one copy out of sync with the rest.
+   scrolling, so nothing scrolls one copy out of sync with
+   the rest mid-turn.
    The scroll handlers hold position too (turnScrollLock in
    App.tsx), which also stops selection autoscroll. */
 .turning .scroll-pane {
@@ -201,13 +201,11 @@ body {
   overscroll-behavior: none;
 }
 
-/* While a page turn is being dragged (data-turning, set in
-   App.tsx), no text may be selected and no callout may
-   appear: a selection starting mid-turn is what left the
-   leaf stuck after Translate / Look Up / Copy. Selection
-   is untouched at rest. */
-.page-surface[data-turning="true"],
-.page-surface[data-turning="true"] * {
+/* While the fixed turn animation runs, no text may be
+   selected and no callout may appear in its copies.
+   Selection is untouched at rest. */
+.page-surface.turning,
+.page-surface.turning * {
   user-select: none !important;
   -webkit-user-select: none !important;
   -webkit-touch-callout: none !important;
