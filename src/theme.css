@@ -187,3 +187,15 @@ body {
   touch-action: none;
   overscroll-behavior: none;
 }
+
+/* While a page turn is being dragged (data-turning, set in
+   App.tsx), no text may be selected and no callout may
+   appear: a selection starting mid-turn is what left the
+   leaf stuck after Translate / Look Up / Copy. Selection
+   is untouched at rest. */
+.page-surface[data-turning="true"],
+.page-surface[data-turning="true"] * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  -webkit-touch-callout: none !important;
+}

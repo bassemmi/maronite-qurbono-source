@@ -1879,8 +1879,15 @@ function turnLayerStyle(
   // tangent of the tilt. Clip windows and shade strips alike
   // ride their fold/free line this way; top and bottom edges
   // stay horizontal, so nothing uncovers at the corners.
+  // Round the shear once and negate the rounded value for
+  // the inverse: rounding k and -k separately can disagree
+  // at a .5 tie (Math.round is not odd), and deriving the
+  // inner translation from the unrounded k let the clip
+  // window and its counter-sheared page sit a physical
+  // pixel apart — text stepping against its own shadow.
+  // Outer and inner now compose to identity exactly.
   const shear = (edge: number, k: number, pivotY: number) =>
-    mat(1, 0, k, 1, edge - k * pivotY, 0);
+    mat(1, 0, r4(k), 1, edge - r4(k) * pivotY, 0);
   const kFold = Math.tan(g.tilt);
   const kFree = Math.tan(2 * g.tilt);
   // Clip window at a tilted edge: "right" keeps the page on the
@@ -1895,9 +1902,10 @@ function turnLayerStyle(
     k, pivotY);
   const clipInner = (edge: number, side: "left" | "right",
     k: number, pivotY: number) => {
-    const outerTx = (side === "right"
-      ? edge - width - CLIP_PAD : edge + CLIP_PAD) - k * pivotY;
-    return mat(1, 0, -k, 1, -outerTx, 0);
+    const kr = r4(k);
+    const outerTx = snapPx((side === "right"
+      ? edge - width - CLIP_PAD : edge + CLIP_PAD) - kr * pivotY);
+    return mat(1, 0, -kr, 1, -outerTx, 0);
   };
   const foldSide = next ? "right" : "left";
   const freeSide = next ? "left" : "right";
@@ -3899,6 +3907,7 @@ function Reader({ initial }: { initial: Settings }) {
       // so a leftover highlight goes now rather than on the
       // first move.
       if (fromSelection) clearSelection();
+      bodyRef.current?.setAttribute("data-turning", "true");
       dragRef.current = drag;
       try { bodyRef.current?.setPointerCapture(e.pointerId); } catch { /* noop */ }
       startDragLoop(drag);
@@ -3959,7 +3968,7 @@ function Reader({ initial }: { initial: Settings }) {
         if (Math.abs(dy) >= 12 && Math.abs(dy) >= Math.abs(dx)) {
           drag.axis = "vertical";
         } else if (Math.abs(dx) >= drag.threshold
-          && Math.abs(dx) >= Math.abs(dy) * 1.4) {
+          && Math.abs(dx) >= Math.abs(dy) * 1.35) {
           drag.axis = "horizontal";
         }
       }
@@ -3995,6 +4004,10 @@ function Reader({ initial }: { initial: Settings }) {
         return;
       }
       drag.active = true;
+      // While the leaf is up, text selection is locked out
+      // (see theme.css): a selection starting mid-turn is
+      // what froze the turn after Translate/Look Up/Copy.
+      bodyRef.current?.setAttribute("data-turning", "true");
       // The swipe has proved itself horizontal: any leftover
       // highlight goes and the leaf turns under the finger,
       // instead of the highlight silently vetoing the turn.
@@ -4016,6 +4029,19 @@ function Reader({ initial }: { initial: Settings }) {
     }
     const drag = dragRef.current;
     dragRef.current = null;
+    // Whatever ended the touch, the turning lock and any
+    // pointer capture go with it — left behind, either one
+    // blocks selection or swallows the next swipe.
+    bodyRef.current?.removeAttribute("data-turning");
+    if (drag) {
+      drag.loopOn = false;
+      cancelAnimationFrame(dragLoopRef.current);
+      try {
+        if (bodyRef.current?.hasPointerCapture?.(drag.id)) {
+          bodyRef.current.releasePointerCapture(drag.id);
+        }
+      } catch { /* capture already gone */ }
+    }
     if (!drag || !drag.active) {
       // A tap that began with a highlight live dismisses the
       // highlight and nothing else — never an edge-tap turn
@@ -4041,8 +4067,6 @@ function Reader({ initial }: { initial: Settings }) {
       }
       return;
     }
-    drag.loopOn = false;
-    cancelAnimationFrame(dragLoopRef.current);
     suppressClickRef.current = Date.now();
     const a = animRef.current;
     if (!a || a.settling) return;
@@ -4152,15 +4176,37 @@ function Reader({ initial }: { initial: Settings }) {
     const onVisibility = () => {
       if (document.hidden) onInterrupt();
     };
+    // The native selection callout (contextmenu), the page
+    // being hidden (pagehide) and a selection appearing
+    // mid-drag all take the gesture away from the page:
+    // end the drag and reset the curl instead of leaving
+    // it recorded against the next touch. A selection that
+    // is merely the leftover highlight the touch began
+    // with does not interrupt — that swipe must still turn.
+    const onSelectionChange = () => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || sel.toString().length === 0) return;
+      if (drag.active || sel.toString() !== drag.selectionText) {
+        onInterrupt();
+      }
+    };
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onCancel);
     window.addEventListener("blur", onInterrupt);
+    window.addEventListener("pagehide", onInterrupt);
+    window.addEventListener("contextmenu", onInterrupt);
     document.addEventListener("visibilitychange", onVisibility);
+    document.addEventListener("selectionchange", onSelectionChange);
     return () => {
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onCancel);
       window.removeEventListener("blur", onInterrupt);
+      window.removeEventListener("pagehide", onInterrupt);
+      window.removeEventListener("contextmenu", onInterrupt);
       document.removeEventListener("visibilitychange", onVisibility);
+      document.removeEventListener("selectionchange", onSelectionChange);
       document.removeEventListener("gesturestart", onGestureStart);
     };
   }, []);
