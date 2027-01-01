@@ -137,11 +137,10 @@
 // Arabic in the book. The top header holds the segmented
 // Qurbono/Readings switch, centred — the same control as the
 // one at the top of Contents (red pill, selected half solid
-// red) — with the A−/A+ text size at the top right. Two-finger
-// pinch steps the same A−/A+ size (10% of finger distance per
-// step, whichever layout or readings language is showing);
-// the second finger landing cancels any page curl in progress,
-// so pinching never flips a page half-way. The rest of the old upper
+// red) — with the A−/A+ text size at the top right, the only
+// way the size changes: there is no pinch gesture (removed
+// 2027-01-01 at the reader's word), and a second finger on
+// the page is simply ignored. The rest of the old upper
 // banner lives in Contents: today's feast (no "Contents"
 // heading, no current-title line). A small floating ☰
 // at the bottom left opens Contents. Contents has one search
@@ -156,7 +155,13 @@
 // and the page turn's shadow is eased and feathered, growing and
 // settling with the leaf's lift — the leaf clipped by transform
 // windows and the shading carried as pre-painted strips, so a
-// frame of the turn never repaints the page text.
+// frame of the turn never repaints the page text. Dragging up
+// or down mid-turn tilts that shadow around the grab height;
+// the tilt and pivot are fed a smoothed vertical travel (never
+// a velocity-predicted one), sprung without overshoot, and
+// quantised with the fold to one shared geometry per frame,
+// so the letters and their shadow move as one stable layer
+// instead of jumping against each other.
 
 import {
   useCallback,
@@ -1607,6 +1612,14 @@ interface DragState {
   // does for scrolling, and predicts the finger a frame
   // ahead so the spring's small lag never reads as trailing.
   latestX: number; latestY: number;
+  // Vertical travel low-passed for the tilt and pivot (see the
+  // drag loop): the raw finger Y, and still more a velocity
+  // prediction of it, jitter frame to frame, and the crease
+  // and its shadow swept back and forth over the letters with
+  // that jitter. The smoothed value is what applyProgress
+  // records as state.dy, so grabbing a settling leaf and the
+  // settle's decaying dy continue from the same number.
+  dySmooth: number;
   // The touch began while words were already selected (the
   // highlight left behind by Look Up / Translate / Copy) but
   // not on a selection handle, so it may still become a page
@@ -1733,14 +1746,29 @@ function turnGeometry(
   const fold = foldAt(foldP);
   const fingerFold = foldAt(p);
   const edge0 = dir === 1 ? width : 0;
-  // Reflect the grabbed edge point (edge0, pivotY) across the
-  // fold line through (fingerFold, pivotY) tilted `tilt` from
-  // vertical: the free edge's pivot. At zero tilt and no bend
-  // this is the old mirrored edge, 2 * fold - edge0.
+  // One quantised geometry for every layer of the frame: the
+  // pivot snapped to the physical pixel grid like the fold,
+  // and the tilt snapped to 1/4096 rad, so the fold line's
+  // ends move in steps of about a physical pixel and no
+  // layer's transform changes at all while the springs creep
+  // inside a step. Left continuous, the tilt and pivot fed
+  // each shade strip and clip window a slightly different
+  // fractional shear every frame; the strips' edges stepped
+  // at irregular intervals against text that was not moving,
+  // which read as the letters jumping around in the shadow
+  // while dragging up and down mid-turn. Every role in
+  // turnLayerStyle derives from these same snapped values,
+  // so text, clip and shadow stay in lockstep.
+  const tiltQ = Math.round(tilt * 4096) / 4096;
+  const pivotQ = snapPx(pivotY);
+  // Reflect the grabbed edge point (edge0, pivotQ) across the
+  // fold line through (fingerFold, pivotQ) tilted `tiltQ`
+  // from vertical: the free edge's pivot. At zero tilt and no
+  // bend this is the old mirrored edge, 2 * fold - edge0.
   const free = fingerFold
-    - (edge0 - fingerFold) * Math.cos(2 * tilt);
-  const freePivotY = pivotY
-    + (edge0 - fingerFold) * Math.sin(2 * tilt);
+    - (edge0 - fingerFold) * Math.cos(2 * tiltQ);
+  const freePivotY = snapPx(pivotQ
+    + (edge0 - fingerFold) * Math.sin(2 * tiltQ));
   return {
     dx: snapPx(dir === 1 ? -p * width : p * width),
     fold,
@@ -1754,7 +1782,7 @@ function turnGeometry(
     // little beyond the lift alone.
     shade: Math.min(1,
       lift * lift * (1 + Math.min(0.55, Math.abs(bend) * 7))),
-    tilt, pivotY, freePivotY,
+    tilt: tiltQ, pivotY: pivotQ, freePivotY,
     mirrorFold: foldAt(p - bend / 2),
   };
 }
@@ -1772,7 +1800,10 @@ function turnGeometry(
 // lift envelope (zero flat at either end, full mid-turn)
 // straightens the leaf as it lands however the hand is still
 // moving, and the tilt itself is spring-followed in the drag
-// loop, lagging and overshooting a little like paper. A
+// loop, lagging a little like paper but never overshooting:
+// an underdamped crease oscillated around its target when the
+// hand reversed up/down, and the shadow jumped over the
+// letters with each swing. A
 // straight horizontal swipe has no vertical travel and no
 // tilt at all.
 function dragTilt(
@@ -2773,23 +2804,6 @@ function Reader({ initial }: { initial: Settings }) {
     }, []);
   const dragRef = useRef<DragState | null>(null);
   const dragLoopRef = useRef<number>(0);
-  // Two-finger pinch-to-font-size (from the 2026-12-31 fix log,
-  // first built into the APK's offline-settings.js): every
-  // non-mouse pointer on the page is tracked; when a second
-  // finger lands, any page curl in progress is cancelled (the
-  // leaf settles home, never half-turned) and the finger
-  // distance becomes the pinch base. Each 10% spread or close
-  // from that base steps the same adjustSize the A−/A+ buttons
-  // call, so the size that changes is whichever layout or
-  // readings language is showing, with its scroll fraction
-  // kept and saved the same way. adjustSize is defined below
-  // the pointer handlers, so the pinch reaches it through a
-  // ref refreshed every render, like endDragRef.
-  const pinchRef = useRef<{
-    points: Map<number, { x: number; y: number; t: number }>;
-    base: number;
-  }>({ points: new Map(), base: 0 });
-  const adjustSizeRef = useRef<(dir: 1 | -1) => void>(() => {});
   // A settling leaf's spring, simulated up front into samples
   // and handed to the compositor as Web Animations keyframes
   // (see settle), so the landing runs at display rate even if
@@ -3589,8 +3603,14 @@ function Reader({ initial }: { initial: Settings }) {
   // painted at the touch hardware's phase against the display
   // refresh and juddered, where scrolling — compositor-paced
   // — did not. Predicting the finger ~18ms ahead along its
-  // regressed velocity cancels the spring's lag and the
-  // input latency together, so the leaf stays under the hand.
+  // regressed horizontal velocity cancels the spring's lag
+  // and the input latency together, so the leaf stays under
+  // the hand. The vertical travel is never predicted: it only
+  // tilts the crease, and the regressed vertical velocity is
+  // noisy enough that predicting with it threw the tilt and
+  // pivot — and with them the shadow — back and forth over
+  // the letters while dragging up and down mid-turn. It is
+  // low-passed instead (dySmooth below).
   const startDragLoop = (drag: DragState) => {
     if (drag.loopOn) return;
     drag.loopOn = true;
@@ -3604,13 +3624,21 @@ function Reader({ initial }: { initial: Settings }) {
         Math.max(0.001, (now - drag.lastFrame) / 1000));
       drag.lastFrame = now;
       const recent = drag.samples.filter((sample) => sample.t >= now - 110);
-      const { vx, vy } = sampleVelocity(recent);
+      const { vx } = sampleVelocity(recent);
       const clamp = (v: number, limit: number) =>
         Math.min(limit, Math.max(-limit, v));
       const predX = drag.latestX + clamp(vx * 18, 34);
-      const predY = drag.latestY + clamp(vy * 18, 24);
       const dx = drag.baseDx + (predX - drag.startX);
-      const dy = drag.baseDy + (predY - drag.startY);
+      const dy = drag.baseDy + (drag.latestY - drag.startY);
+      // The vertical travel the tilt and pivot actually follow:
+      // low-passed with a ~60ms time constant, so touch-sample
+      // jitter and quick up/down reversals ease the crease
+      // around instead of snapping its shadow across the
+      // letters, while a sustained drag up or down still tilts
+      // the fold the full amount a breath behind the hand.
+      drag.dySmooth += (dy - drag.dySmooth)
+        * (1 - Math.exp(-dt / 0.06));
+      const dyTilt = drag.dySmooth;
       // Direction follows the finger's signed displacement:
       // dragging back across the start flips to the other
       // page. The activation travel is subtracted (and the
@@ -3652,12 +3680,16 @@ function Reader({ initial }: { initial: Settings }) {
       // with the hand. Readings slide plainly, no tilt.
       const bodyH = bodySize.h || 600;
       const pivotTarget = Math.min(bodyH + 40, Math.max(-40,
-        drag.grabY + dy * 0.6));
+        drag.grabY + dyTilt * 0.6));
       // Springs, substepped at 240Hz so a dropped frame
       // cannot make the stiff leaf spring unstable. The leaf
       // spring is near-critically damped (attached, a breath
-      // of overshoot); tilt and pivot are looser, so the
-      // crease flexes after the hand.
+      // of overshoot); tilt and pivot are looser and critically
+      // damped, so the crease flexes after the hand without
+      // oscillating around it — the old underdamped tilt
+      // (zeta 0.8) and stiff pivot (omega 30) swung the shadow
+      // back and forth over the text whenever the hand
+      // reversed vertically.
       const steps = Math.max(1, Math.round(dt * 240));
       const h = dt / steps;
       for (let i = 0; i < steps; i++) {
@@ -3666,30 +3698,31 @@ function Reader({ initial }: { initial: Settings }) {
         drag.qVel += qAcc * h;
         drag.q += drag.qVel * h;
         const tiltTarget = kind === "curl"
-          ? dragTilt(dir, dy, travel, Math.abs(drag.q), bodyW)
+          ? dragTilt(dir, dyTilt, travel, Math.abs(drag.q), bodyW)
           : 0;
         const tiltAcc = 256 * (tiltTarget - drag.tilt)
-          - 2 * 0.8 * 16 * drag.tiltVel;
+          - 2 * 16 * drag.tiltVel;
         drag.tiltVel += tiltAcc * h;
         drag.tilt += drag.tiltVel * h;
-        const pivotAcc = 900 * (pivotTarget - drag.pivot)
-          - 2 * 30 * drag.pivotVel;
+        const pivotAcc = 400 * (pivotTarget - drag.pivot)
+          - 2 * 20 * drag.pivotVel;
         drag.pivotVel += pivotAcc * h;
         drag.pivot += drag.pivotVel * h;
         const towardVel = dir === 1 ? drag.qVel : -drag.qVel;
         const flexTarget = clamp(towardVel * 0.016, 0.055);
         drag.flex += (flexTarget - drag.flex)
-          * (1 - Math.exp(-18 * h));
+          * (1 - Math.exp(-10 * h));
       }
       const velToward = dir === 1 ? drag.qVel : -drag.qVel;
       applyProgress(next, Math.abs(drag.q), drag.tilt,
-        drag.pivot, dy, drag.flex, velToward);
+        drag.pivot, dyTilt, drag.flex, velToward);
       // Park the loop once the finger has been still and the
       // springs have settled: a held leaf needs no frame work,
       // and a drag whose pointer-up was lost must not spin a
       // rAF loop (and its transform writes) forever. The next
       // pointer move restarts it (see onPointerMove).
       if (now - drag.lastMoveAt > 150
+        && Math.abs(dy - drag.dySmooth) < 0.5
         && Math.abs(drag.q - qTarget) < 0.001
         && Math.abs(drag.qVel) < 0.01
         && Math.abs(drag.tiltVel) < 0.01
@@ -3704,43 +3737,11 @@ function Reader({ initial }: { initial: Settings }) {
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (drawer) return;
-    if (e.pointerType !== "mouse") {
-      const pinch = pinchRef.current;
-      // A point whose pointer-up was lost — taken by the
-      // selection callout, the Look Up sheet, a system
-      // gesture — would make every later touch look like a
-      // second pinch finger and refuse every page turn for
-      // the rest of the session. Points that have not moved
-      // for 2.5s and are not the live drag are dropped; a
-      // real pinch's fingers land and move well inside that.
-      const nowMs = performance.now();
-      for (const [id, point] of pinch.points) {
-        if (id !== e.pointerId && nowMs - point.t > 2500
-          && dragRef.current?.id !== id) {
-          pinch.points.delete(id);
-        }
-      }
-      if (pinch.points.size === 0) pinch.base = 0;
-      pinch.points.set(e.pointerId,
-        { x: e.clientX, y: e.clientY, t: nowMs });
-      if (pinch.points.size === 2) {
-        // Second finger: this is a pinch, not a page turn.
-        // Cancel the curl exactly as a pointercancel would —
-        // the leaf settles home — and take the finger distance
-        // as the base each 10% step is measured from.
-        const [a, b] = [...pinch.points.values()];
-        pinch.base = a && b
-          ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
-        const drag = dragRef.current;
-        if (drag) {
-          endDragAt(drag.latestX, drag.latestY, e.timeStamp,
-            true, drag.id);
-        }
-        suppressClickRef.current = Date.now();
-        return;
-      }
-      if (pinch.points.size > 2) return;
-    }
+    // No pinch gesture: a second finger landing while one is
+    // already down is ignored by the drag guard below (and
+    // its lift-off suppressed as a click), so two fingers can
+    // neither resize the text nor turn the page; A−/A+ is the
+    // only size control.
     if (dragRef.current) {
       // A second finger while one drags is ignored — unless the
       // recorded drag is stale, its pointer-up lost (system
@@ -3749,7 +3750,14 @@ function Reader({ initial }: { initial: Settings }) {
       // page turning for the rest of the session.
       const stale = e.pointerId !== dragRef.current.id
         && performance.now() - dragRef.current.lastMoveAt > 2500;
-      if (!stale) return;
+      if (!stale) {
+        // A second finger: ignored, and neither finger's
+        // lift-off may read as an edge tap.
+        if (e.pointerId !== dragRef.current.id) {
+          suppressClickRef.current = Date.now();
+        }
+        return;
+      }
       dragRef.current.loopOn = false;
       cancelAnimationFrame(dragLoopRef.current);
       dragRef.current = null;
@@ -3835,6 +3843,7 @@ function Reader({ initial }: { initial: Settings }) {
         lastX: e.clientX, active: true, threshold: 0,
         samples: [{ x: e.clientX, y: e.clientY, t: e.timeStamp }],
         latestX: e.clientX, latestY: e.clientY,
+        dySmooth: state.dy,
         lastMoveAt: performance.now(),
         q: current.dir === 1 ? state.progress : -state.progress,
         qVel: current.dir === 1 ? state.vel : -state.vel,
@@ -3859,6 +3868,7 @@ function Reader({ initial }: { initial: Settings }) {
       lastX: e.clientX, active: false, threshold: 10,
       samples: [{ x: e.clientX, y: e.clientY, t: e.timeStamp }],
       latestX: e.clientX, latestY: e.clientY,
+      dySmooth: 0,
       lastMoveAt: performance.now(),
       q: 0, qVel: 0, tilt: 0, tiltVel: 0,
       pivot: grabY, pivotVel: 0, flex: 0,
@@ -3867,29 +3877,6 @@ function Reader({ initial }: { initial: Settings }) {
     };
   };
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const pinch = pinchRef.current;
-    if (e.pointerType !== "mouse" && pinch.points.has(e.pointerId)) {
-      pinch.points.set(e.pointerId,
-        { x: e.clientX, y: e.clientY, t: performance.now() });
-      if (pinch.points.size >= 2 && pinch.base > 0) {
-        const [a, b] = [...pinch.points.values()];
-        const dist = a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
-        // One A−/A+ step per 10% of finger travel, the base
-        // reset to the current distance so a long pinch steps
-        // repeatedly across successive moves. The remaining
-        // finger never resumes a page turn when the other
-        // lifts: its pointer-down already passed and no drag
-        // is recorded for it.
-        if (dist >= pinch.base * 1.1) {
-          pinch.base = dist;
-          adjustSizeRef.current(1);
-        } else if (dist > 0 && dist <= pinch.base * 0.9) {
-          pinch.base = dist;
-          adjustSizeRef.current(-1);
-        }
-        return;
-      }
-    }
     const drag = dragRef.current;
     if (!drag || e.pointerId !== drag.id) return;
     // A long press has turned this touch into a selection (the
@@ -3909,7 +3896,7 @@ function Reader({ initial }: { initial: Settings }) {
     // Every point the hardware reported since the last event,
     // with its own timestamp, for the velocity regression; the
     // drag loop places the leaf each frame from the freshest
-    // of them, predicted a frame ahead.
+    // of them, predicted a frame ahead horizontally.
     const coalesced = e.nativeEvent.getCoalescedEvents?.() ?? [];
     const points = coalesced.length > 0 ? coalesced : [e.nativeEvent];
     for (const point of points) {
@@ -4021,14 +4008,6 @@ function Reader({ initial }: { initial: Settings }) {
   const endDrag = (
     e: ReactPointerEvent<HTMLDivElement>, cancelled: boolean,
   ) => {
-    const pinch = pinchRef.current;
-    if (pinch.points.delete(e.pointerId)
-      && pinch.points.size < 2) {
-      // A pinch just ended: its lift-off must not read as an
-      // edge tap turning the page, however long it lasted.
-      if (pinch.base > 0) suppressClickRef.current = Date.now();
-      pinch.base = 0;
-    }
     endDragAt(e.clientX, e.clientY, e.timeStamp, cancelled,
       e.pointerId);
   };
@@ -4044,12 +4023,6 @@ function Reader({ initial }: { initial: Settings }) {
   endDragRef.current = endDragAt;
   useEffect(() => {
     const onUp = (e: PointerEvent) => {
-      // A pinch finger lifted off the page body still leaves
-      // the pinch, or its stale point would poison the next
-      // pinch's base distance.
-      const pinch = pinchRef.current;
-      if (pinch.points.delete(e.pointerId)
-        && pinch.points.size < 2) pinch.base = 0;
       if (selectionTouchRef.current === e.pointerId) {
         selectionTouchRef.current = null;
         suppressClickRef.current = Date.now();
@@ -4060,9 +4033,6 @@ function Reader({ initial }: { initial: Settings }) {
       }
     };
     const onCancel = (e: PointerEvent) => {
-      const pinch = pinchRef.current;
-      if (pinch.points.delete(e.pointerId)
-        && pinch.points.size < 2) pinch.base = 0;
       if (selectionTouchRef.current === e.pointerId) {
         selectionTouchRef.current = null;
         suppressClickRef.current = Date.now();
@@ -4080,12 +4050,10 @@ function Reader({ initial }: { initial: Settings }) {
           drag.id);
       }
       selectionTouchRef.current = null;
-      pinchRef.current.points.clear();
-      pinchRef.current.base = 0;
     };
-    // iOS Safari's own pinch-zoom gesture must not fight the
-    // pinch-to-font-size handler (the viewport already carries
-    // user-scalable=no for the WebView).
+    // No pinch at all: iOS Safari's own pinch-zoom gesture is
+    // refused too, so two fingers do nothing to the page (the
+    // viewport already carries user-scalable=no).
     const onGestureStart = (e: Event) => e.preventDefault();
     document.addEventListener("gesturestart", onGestureStart);
     const onVisibility = () => {
@@ -4136,9 +4104,6 @@ function Reader({ initial }: { initial: Settings }) {
     else if (arabicOnly) setArabicFontScale(next);
     else setQorbonoFontScale(next);
   };
-  // The pinch handler (defined with the pointer handlers
-  // above) steps this same function.
-  adjustSizeRef.current = adjustSize;
 
   // ------------------------------------------------------- measurement
   // A hidden measurer renders every pair spread the current and
