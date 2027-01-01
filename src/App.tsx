@@ -3405,7 +3405,7 @@ function Reader({ initial }: { initial: Settings }) {
     // Simulate the spring at 240Hz, sampling at 120Hz — dense
     // enough that linear interpolation between keyframes is
     // indistinguishable from the curve itself.
-    const omega = commit ? 15 : 16;
+    const omega = commit ? 9.5 : 10; // slower edge-tap turn
     const zeta = 0.84;
     const pivotY = state.pivotY;
     const fromDy = state.dy;
@@ -3426,7 +3426,7 @@ function Reader({ initial }: { initial: Settings }) {
       flex: Math.min(0.055, Math.max(-0.055, v * 0.016)),
     });
     push();
-    while (t < 1.2) {
+    while (t < 2) {
       for (let i = 0; i < 2; i++) {
         const acc = omega * omega * (to - x)
           - 2 * zeta * omega * v;
@@ -3577,7 +3577,7 @@ function Reader({ initial }: { initial: Settings }) {
     // at speed instead of gathering from rest.
     state.pivotY = (bodySize.h || 600) * 0.62;
     settle({ dir, target, kind, settling: true, rubber: false },
-      true, 2.4, kind === "curl" ? dir * 0.07 : 0);
+      true, 1.1, kind === "curl" ? dir * 0.07 : 0);
   }, [nextPos, prevPos, settle, drawer, bodySize.h]);
 
   useEffect(() => {
@@ -3880,79 +3880,7 @@ function Reader({ initial }: { initial: Settings }) {
     const rect = bodyRef.current?.getBoundingClientRect();
     const grabY = rect ? e.clientY - rect.top : (bodySize.h || 600) / 2;
     const current = animRef.current;
-    if (current?.settling) {
-      // Grabbing a settling leaf takes hold of it where it
-      // is: its place is read from the settle spring's
-      // samples at this instant, the compositor animations
-      // are cancelled, and the drag springs continue from
-      // the leaf's exact displacement, tilt, bend and speed
-      // — pulled back or pushed through by hand with no
-      // jump in fold, crease angle or shadow.
-      cancelAnimationFrame(rafRef.current);
-      if (settleTimerRef.current !== null) {
-        clearTimeout(settleTimerRef.current);
-        settleTimerRef.current = null;
-      }
-      settleTokenRef.current++;
-      const state = turnStateRef.current;
-      const settling = settleRef.current;
-      if (settling) {
-        const elapsed = (performance.now() - settling.start) / 1000;
-        let sample = settling.samples[settling.samples.length - 1];
-        for (const candidate of settling.samples) {
-          if (candidate.t >= elapsed) {
-            sample = candidate;
-            break;
-          }
-        }
-        settling.animations.forEach((anim) => {
-          try { anim.cancel(); } catch { /* already finished */ }
-        });
-        settleRef.current = null;
-        if (sample) {
-          state.progress = sample.x;
-          state.tilt = sample.tilt;
-          state.dy = sample.dy;
-          state.flex = sample.flex;
-          state.vel = sample.v;
-          state.pivotY = settling.pivotY;
-          applyProgress(current, sample.x, sample.tilt,
-            settling.pivotY, sample.dy, sample.flex, sample.v);
-        }
-      }
-      const baseDx = current.dir === 1
-        ? -state.progress * bodyW
-        : state.progress * bodyW;
-      setAnim({ ...current, settling: false });
-      const drag: DragState = {
-        id: e.pointerId, startX: e.clientX, startY: e.clientY,
-        baseDx, baseDy: state.dy,
-        // Pivot height is grab height drifted by vertical
-        // travel; back the drift out so the pivot stays put.
-        grabY: state.pivotY - state.dy * 0.6,
-        lastX: e.clientX, active: true, threshold: 0,
-        samples: [{ x: e.clientX, y: e.clientY, t: e.timeStamp }],
-        latestX: e.clientX, latestY: e.clientY,
-        dySmooth: state.dy,
-        lastMoveAt: performance.now(),
-        q: current.dir === 1 ? state.progress : -state.progress,
-        qVel: current.dir === 1 ? state.vel : -state.vel,
-        tilt: state.tilt, tiltVel: 0,
-        pivot: state.pivotY, pivotVel: 0, flex: state.flex,
-        loopOn: false, lastFrame: 0,
-        fromSelection, selectionText, startedOnSelection,
-        axis: "horizontal", downAt: performance.now(),
-      };
-      // Grabbing the leaf mid-settle is already a page turn,
-      // so a leftover highlight goes now rather than on the
-      // first move.
-      if (fromSelection) clearSelection();
-      bodyRef.current?.setAttribute("data-turning", "true");
-      dragRef.current = drag;
-      try { bodyRef.current?.setPointerCapture(e.pointerId); } catch { /* noop */ }
-      startDragLoop(drag);
-      return;
-    }
+    // Edge tap only: no grabbing/swiping the leaf, even mid-turn.
     if (current) return;
     dragRef.current = {
       id: e.pointerId, startX: e.clientX, startY: e.clientY,
@@ -4007,10 +3935,11 @@ function Reader({ initial }: { initial: Settings }) {
       if (drag.axis === "none") {
         if (Math.abs(dy) >= 12 && Math.abs(dy) >= Math.abs(dx)) {
           drag.axis = "vertical";
-        } else if (Math.abs(dx) >= drag.threshold
-          && Math.abs(dx) >= Math.abs(dy) * 1.35) {
-          drag.axis = "horizontal";
         }
+        // Horizontal swipe page turn disabled (freezes): axis
+        // never locks horizontal, leaf never lifts on swipe.
+        // Edge tap / arrow keys turn; vertical scroll and
+        // text selection/Translate/Look Up/Copy unaffected.
       }
       if (drag.axis !== "horizontal") {
         // A long press has turned this touch into a selection
@@ -4074,6 +4003,9 @@ function Reader({ initial }: { initial: Settings }) {
       suppressClickRef.current = Date.now();
     }
     const drag = dragRef.current;
+    // An end event for some other pointer (a second finger
+    // lifting, a stale capture echo) must never end this drag.
+    if (drag && pointerId !== undefined && drag.id !== pointerId) return;
     dragRef.current = null;
     // Whatever ended the touch, the turning lock and any
     // pointer capture go with it — left behind, either one
@@ -4186,6 +4118,22 @@ function Reader({ initial }: { initial: Settings }) {
     endDragAt(e.clientX, e.clientY, e.timeStamp, cancelled,
       e.pointerId);
   };
+  const onLostPointerCapture = (
+    e: ReactPointerEvent<HTMLDivElement>,
+  ) => {
+    // lostpointercapture bubbles, and it fires on the element
+    // LOSING capture — which, at swipe activation, is the text
+    // element the touch implicitly captured to, losing it to
+    // this surface when onPointerMove calls setPointerCapture.
+    // Ending the drag on that event cancelled every swipe the
+    // moment it activated (only edge taps still turned). Only
+    // a loss BY this surface, for the drag still recorded,
+    // is a genuine steal (Look Up / Translate / Share sheet);
+    // the echo after pointerup finds no drag and is ignored.
+    if (e.target !== e.currentTarget) return;
+    if (dragRef.current?.id !== e.pointerId) return;
+    endDrag(e, true);
+  };
 
   // A pointer-up that never reaches the page body — lifted over
   // the header, taken by a system gesture, the webview
@@ -4252,7 +4200,11 @@ function Reader({ initial }: { initial: Settings }) {
       if (!drag) return;
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed || sel.toString().length === 0) return;
-      if (drag.active || sel.toString() !== drag.selectionText) {
+      // Once the turn is active it owns the gesture (selection
+      // is locked out by data-turning); a selectionchange then
+      // must not cancel the swipe. Before activation, a new
+      // selection appearing still interrupts as before.
+      if (!drag.active && sel.toString() !== drag.selectionText) {
         onInterrupt();
       }
     };
@@ -5289,7 +5241,7 @@ function Reader({ initial }: { initial: Settings }) {
         onPointerMove={onPointerMove}
         onPointerUp={(e) => endDrag(e, false)}
         onPointerCancel={(e) => endDrag(e, true)}
-        onLostPointerCapture={(e) => endDrag(e, true)}
+        onLostPointerCapture={onLostPointerCapture}
         onClick={(e) => {
           if ((e.target as HTMLElement).closest("button")) return;
           if (Date.now() - suppressClickRef.current < 350) return;
@@ -5576,7 +5528,15 @@ function PairPage({
   const spacerH = bodyH > 0 ? contentH + halfH + 18 : contentH;
   // The scroller's full travel; the scroll-driven animation maps
   // its progress onto exactly this distance (see theme.css).
-  const pairRange = Math.max(0, contentH - halfH);
+  // Snapped to the physical pixel grid, and the scroll-driven
+  // animation steps through it one physical pixel at a time
+  // (see .pair-content): a continuous fractional transform made
+  // the glyphs re-raster at shifting subpixel offsets during a
+  // fast flick — letters glitching/jumping in place — while the
+  // JavaScript fallback already snapped via snapPx.
+  const pairRange = snapPx(Math.max(0, contentH - halfH));
+  const pairSteps = Math.max(1,
+    Math.round(pairRange * (window.devicePixelRatio || 1)));
   const initialTransform = `translate3d(0, ${-snapPx(initialScroll)}px, 0)`;
 
   const unitNodes = (arabic: boolean): ReactNode[] =>
@@ -5660,6 +5620,7 @@ function PairPage({
                 willChange: "transform",
                 width: Math.min(bodyW, 672),
                 "--pair-range": `${pairRange}px`,
+              "--pair-steps": pairSteps,
               } as CSSProperties}
             >
               {unitNodes(true)}
@@ -5693,6 +5654,7 @@ function PairPage({
               backfaceVisibility: "hidden",
               willChange: "transform",
               "--pair-range": `${pairRange}px`,
+              "--pair-steps": pairSteps,
             } as CSSProperties}
           >
             {unitNodes(false)}

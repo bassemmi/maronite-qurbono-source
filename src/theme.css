@@ -98,6 +98,10 @@ body {
   overscroll-behavior: contain;
   touch-action: pan-y;
   scrollbar-width: none;
+  /* No scroll anchoring: the browser must never shift the
+     scroll position itself to compensate for content changes
+     mid-flick, which read as letters jumping. */
+  overflow-anchor: none;
 }
 .scroll-pane::-webkit-scrollbar {
   display: none;
@@ -173,6 +177,15 @@ body {
   .pair-content {
     animation: pair-scroll linear both;
     animation-timeline: --pair;
+    /* One physical pixel per step (--pair-steps = range x DPR,
+       set inline): the transform only ever rests on the device
+       pixel grid, so fast scrolling cannot re-raster glyphs at
+       fractional offsets. Linear stays as the fallback if a
+       browser rejects steps() with a variable. */
+    animation-timing-function: linear;
+    animation-timing-function: steps(var(--pair-steps, 1), jump-end);
+    contain: paint;
+    backface-visibility: hidden;
   }
 }
 
