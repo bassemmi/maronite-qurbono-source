@@ -2782,6 +2782,7 @@ function Reader({ initial }: { initial: Settings }) {
   animRef.current = anim;
   const rafRef = useRef<number>(0);
   const settleTokenRef = useRef(0);
+  const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const suppressClickRef = useRef(0);
   // A touch that began on a selection handle, or that became a
   // selection by long press, belongs to the selection and must
@@ -2890,6 +2891,10 @@ function Reader({ initial }: { initial: Settings }) {
   const cancelTurnFx = useCallback(() => {
     cancelAnimationFrame(rafRef.current);
     cancelAnimationFrame(dragLoopRef.current);
+    if (settleTimerRef.current !== null) {
+      clearTimeout(settleTimerRef.current);
+      settleTimerRef.current = null;
+    }
     settleTokenRef.current++;
     settleRef.current?.animations.forEach((a) => {
       try { a.cancel(); } catch { /* already finished */ }
@@ -2902,13 +2907,22 @@ function Reader({ initial }: { initial: Settings }) {
     state.dy = 0;
     state.flex = 0;
     state.vel = 0;
-    if (dragRef.current) dragRef.current.loopOn = false;
-    // The drag itself goes too: leaving it let a finger still
-    // down resume the turn behind Contents (its next move
-    // restarted the loop) and commit a page change unseen.
+    const activeDrag = dragRef.current;
     dragRef.current = null;
+    if (activeDrag) {
+      activeDrag.loopOn = false;
+      try {
+        if (bodyRef.current?.hasPointerCapture?.(activeDrag.id)) {
+          bodyRef.current.releasePointerCapture(activeDrag.id);
+        }
+      } catch { /* capture already gone */ }
+    }
+    bodyRef.current?.removeAttribute("data-turning");
     selectionTouchRef.current = null;
   }, []);
+
+  // Unmount cleanup so no rAF, timer, or WAAPI animation lingers.
+  useEffect(() => () => cancelTurnFx(), [cancelTurnFx]);
 
   const day = DAYS[dayIndex] ?? DAYS[0]!;
   const hasGospel = day.types.includes("G");
@@ -3340,6 +3354,10 @@ function Reader({ initial }: { initial: Settings }) {
     const finish = () => {
       if (settleTokenRef.current !== token) return;
       settleTokenRef.current++;
+      if (settleTimerRef.current !== null) {
+        clearTimeout(settleTimerRef.current);
+        settleTimerRef.current = null;
+      }
       // Land the leaf in inline styles BEFORE cancelling the
       // compositor animations. Their fill-forwards final frame
       // is the landed page; cancelling first reverted every
@@ -3443,7 +3461,11 @@ function Reader({ initial }: { initial: Settings }) {
     };
     // Fallback: if the animation stalls (backgrounded
     // webview), still land the page.
-    setTimeout(() => {
+    if (settleTimerRef.current !== null) {
+      clearTimeout(settleTimerRef.current);
+    }
+    settleTimerRef.current = setTimeout(() => {
+      settleTimerRef.current = null;
       if (settleTokenRef.current !== token) return;
       if (!animRef.current?.settling) return;
       finish();
@@ -3477,9 +3499,16 @@ function Reader({ initial }: { initial: Settings }) {
           }
           return frame;
         });
-        animations.push(el.animate(frames, {
-          duration: durMs, easing: "linear", fill: "forwards",
-        }));
+        try {
+          animations.push(el.animate(frames, {
+            duration: durMs, easing: "linear", fill: "forwards",
+          }));
+        } catch {
+          animations.forEach((created) => {
+            try { created.cancel(); } catch { /* noop */ }
+          });
+          return false;
+        }
       }
       if (settleRef.current?.token === token) {
         settleRef.current.animations = animations;
@@ -3797,8 +3826,7 @@ function Reader({ initial }: { initial: Settings }) {
       // gesture, selection callout, webview interruption):
       // keeping it would refuse every later touch and freeze
       // page turning for the rest of the session.
-      const stale = e.pointerId !== dragRef.current.id
-        && performance.now() - dragRef.current.lastMoveAt > 2500;
+      const stale = performance.now() - dragRef.current.lastMoveAt > 1200;
       if (!stale) {
         // A second finger: ignored, and neither finger's
         // lift-off may read as an edge tap.
@@ -3807,10 +3835,18 @@ function Reader({ initial }: { initial: Settings }) {
         }
         return;
       }
-      dragRef.current.loopOn = false;
+      const oldDrag = dragRef.current;
+      oldDrag.loopOn = false;
       cancelAnimationFrame(dragLoopRef.current);
       dragRef.current = null;
+      try {
+        if (bodyRef.current?.hasPointerCapture?.(oldDrag.id)) {
+          bodyRef.current.releasePointerCapture(oldDrag.id);
+        }
+      } catch { /* capture already gone */ }
+      bodyRef.current?.removeAttribute("data-turning");
       if (animRef.current && !animRef.current.settling) {
+        turnStateRef.current.progress = 0;
         setAnim(null);
       }
     }
@@ -3853,6 +3889,10 @@ function Reader({ initial }: { initial: Settings }) {
       // — pulled back or pushed through by hand with no
       // jump in fold, crease angle or shadow.
       cancelAnimationFrame(rafRef.current);
+      if (settleTimerRef.current !== null) {
+        clearTimeout(settleTimerRef.current);
+        settleTimerRef.current = null;
+      }
       settleTokenRef.current++;
       const state = turnStateRef.current;
       const settling = settleRef.current;
@@ -3983,6 +4023,9 @@ function Reader({ initial }: { initial: Settings }) {
           && (!drag.fromSelection
             || window.getSelection()?.toString()
               !== drag.selectionText)) {
+          drag.loopOn = false;
+          cancelAnimationFrame(dragLoopRef.current);
+          bodyRef.current?.removeAttribute("data-turning");
           dragRef.current = null;
           selectionTouchRef.current = e.pointerId;
         }
@@ -3999,6 +4042,9 @@ function Reader({ initial }: { initial: Settings }) {
       // extend it — that stays the selection's.
       if (!drag.fromSelection && hasSelection()
         && performance.now() - drag.downAt > 400) {
+        drag.loopOn = false;
+        cancelAnimationFrame(dragLoopRef.current);
+        bodyRef.current?.removeAttribute("data-turning");
         dragRef.current = null;
         selectionTouchRef.current = e.pointerId;
         return;
@@ -4042,6 +4088,11 @@ function Reader({ initial }: { initial: Settings }) {
         }
       } catch { /* capture already gone */ }
     }
+    if (!drag && animRef.current && !animRef.current.settling
+      && !animRef.current.finishing) {
+      turnStateRef.current.progress = 0;
+      setAnim(null);
+    }
     if (!drag || !drag.active) {
       // A tap that began with a highlight live dismisses the
       // highlight and nothing else — never an edge-tap turn
@@ -4069,7 +4120,14 @@ function Reader({ initial }: { initial: Settings }) {
     }
     suppressClickRef.current = Date.now();
     const a = animRef.current;
-    if (!a || a.settling) return;
+    if (!a) return;
+    if (a.settling) {
+      if (!settleRef.current) {
+        turnStateRef.current.progress = 0;
+        setAnim(null);
+      }
+      return;
+    }
     const state = turnStateRef.current;
     applyProgress(a, state.progress, state.tilt, state.pivotY,
       state.dy, state.flex, state.vel);
@@ -4166,7 +4224,13 @@ function Reader({ initial }: { initial: Settings }) {
           drag.latestX, drag.latestY, performance.now(), true,
           drag.id, true);
       }
+      bodyRef.current?.removeAttribute("data-turning");
       selectionTouchRef.current = null;
+      const a = animRef.current;
+      if (a && !a.settling && !a.finishing && !dragRef.current) {
+        turnStateRef.current.progress = 0;
+        setAnim(null);
+      }
     };
     // No pinch at all: iOS Safari's own pinch-zoom gesture is
     // refused too, so two fingers do nothing to the page (the
@@ -4210,6 +4274,23 @@ function Reader({ initial }: { initial: Settings }) {
       document.removeEventListener("gesturestart", onGestureStart);
     };
   }, []);
+
+  // Watchdog: if an active non-settling turn ever loses its drag
+  // ref (e.g., swallowed pointerup/cancel during a native Look Up
+  // or Translate sheet), clear it so turnScrollLock and invisible
+  // page state can never stay frozen.
+  useEffect(() => {
+    if (!anim || anim.settling || anim.finishing) return;
+    const id = setTimeout(() => {
+      if (!dragRef.current && animRef.current
+        && !animRef.current.settling && !animRef.current.finishing) {
+        bodyRef.current?.removeAttribute("data-turning");
+        turnStateRef.current.progress = 0;
+        setAnim(null);
+      }
+    }, 400);
+    return () => clearTimeout(id);
+  }, [anim]);
 
   // A+/A− enlarges the type itself, in the category being read only:
   // Qorbono, Readings and the English-only and Arabic-only layouts
@@ -5208,6 +5289,7 @@ function Reader({ initial }: { initial: Settings }) {
         onPointerMove={onPointerMove}
         onPointerUp={(e) => endDrag(e, false)}
         onPointerCancel={(e) => endDrag(e, true)}
+        onLostPointerCapture={(e) => endDrag(e, true)}
         onClick={(e) => {
           if ((e.target as HTMLElement).closest("button")) return;
           if (Date.now() - suppressClickRef.current < 350) return;
