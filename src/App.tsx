@@ -1607,6 +1607,17 @@ interface DragState {
   // does for scrolling, and predicts the finger a frame
   // ahead so the spring's small lag never reads as trailing.
   latestX: number; latestY: number;
+  // The touch began while words were already selected (the
+  // highlight left behind by Look Up / Translate / Copy) but
+  // not on a selection handle, so it may still become a page
+  // turn: proving itself a horizontal swipe clears the
+  // highlight and turns, a tap away from the words dismisses
+  // the highlight, and only a new selection made during this
+  // touch (a long press elsewhere, its text differing from
+  // selectionText) hands the gesture back to the selection.
+  fromSelection?: boolean;
+  selectionText?: string;
+  startedOnSelection?: boolean;
   // performance.now() of the last pointer move (or down): the
   // drag loop parks itself once the finger has been still and
   // the springs have settled, and a drag whose pointer-up was
@@ -2705,10 +2716,14 @@ function Reader({ initial }: { initial: Settings }) {
   const rafRef = useRef<number>(0);
   const settleTokenRef = useRef(0);
   const suppressClickRef = useRef(0);
-  // A touch that began while words were selected (dragging a
-  // selection handle, or the tap that dismisses the selection) must
-  // never turn the page, however it ends.
-  const selectionTouchRef = useRef(false);
+  // A touch that began on a selection handle, or that became a
+  // selection by long press, belongs to the selection and must
+  // never turn the page, however it ends. Tracked by pointer
+  // id, not as a bare flag: if its pointer-up is lost to the
+  // native callout or the Look Up sheet, a flag would stay set
+  // and suppress the next touch's click, while a stale id
+  // simply never matches again and is overwritten.
+  const selectionTouchRef = useRef<number | null>(null);
   const pendingLineRef = useRef<{ spread: number; line: number } | null>(null);
   const pendingFractionRef = useRef<{
     key: string; mode: "spread" | "reading";
@@ -2771,7 +2786,8 @@ function Reader({ initial }: { initial: Settings }) {
   // the pointer handlers, so the pinch reaches it through a
   // ref refreshed every render, like endDragRef.
   const pinchRef = useRef<{
-    points: Map<number, { x: number; y: number }>; base: number;
+    points: Map<number, { x: number; y: number; t: number }>;
+    base: number;
   }>({ points: new Map(), base: 0 });
   const adjustSizeRef = useRef<(dir: 1 | -1) => void>(() => {});
   // A settling leaf's spring, simulated up front into samples
@@ -2837,7 +2853,7 @@ function Reader({ initial }: { initial: Settings }) {
     // down resume the turn behind Contents (its next move
     // restarted the loop) and commit a page change unseen.
     dragRef.current = null;
-    selectionTouchRef.current = false;
+    selectionTouchRef.current = null;
   }, []);
 
   const current = SPREADS[spread] ?? SPREADS[0]!;
@@ -3533,6 +3549,39 @@ function Reader({ initial }: { initial: Settings }) {
     const sel = window.getSelection();
     return !!sel && !sel.isCollapsed && sel.toString().length > 0;
   };
+  const clearSelection = () => {
+    window.getSelection()?.removeAllRanges();
+  };
+  const selectionRects = (): DOMRect[] => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return [];
+    return Array.from(sel.getRangeAt(0).getClientRects())
+      .filter((rect) => rect.width > 0 && rect.height > 0);
+  };
+  // The native selection handles sit just outside the first
+  // line's top corners and the last line's bottom corners
+  // (which corner is start vs end flips with the text
+  // direction, so all four are checked). A touch landing on
+  // one is dragging the selection wider or narrower and is
+  // never a page turn; a touch anywhere else — including on
+  // the highlighted words themselves — may still swipe.
+  const touchOnSelectionHandle = (x: number, y: number) => {
+    const rects = selectionRects();
+    const first = rects[0];
+    const last = rects[rects.length - 1];
+    if (!first || !last) return false;
+    const dots = [
+      { x: first.left, y: first.top - 6 },
+      { x: first.right, y: first.top - 6 },
+      { x: last.left, y: last.bottom + 6 },
+      { x: last.right, y: last.bottom + 6 },
+    ];
+    return dots.some((dot) => Math.hypot(x - dot.x, y - dot.y) <= 24);
+  };
+  const touchOnSelection = (x: number, y: number) =>
+    selectionRects().some((rect) =>
+      x >= rect.left - 4 && x <= rect.right + 4
+      && y >= rect.top - 4 && y <= rect.bottom + 4);
 
   // The drag loop: one write per display frame, springing the
   // leaf toward the finger's predicted position. Pointer moves
@@ -3657,7 +3706,23 @@ function Reader({ initial }: { initial: Settings }) {
     if (drawer) return;
     if (e.pointerType !== "mouse") {
       const pinch = pinchRef.current;
-      pinch.points.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      // A point whose pointer-up was lost — taken by the
+      // selection callout, the Look Up sheet, a system
+      // gesture — would make every later touch look like a
+      // second pinch finger and refuse every page turn for
+      // the rest of the session. Points that have not moved
+      // for 2.5s and are not the live drag are dropped; a
+      // real pinch's fingers land and move well inside that.
+      const nowMs = performance.now();
+      for (const [id, point] of pinch.points) {
+        if (id !== e.pointerId && nowMs - point.t > 2500
+          && dragRef.current?.id !== id) {
+          pinch.points.delete(id);
+        }
+      }
+      if (pinch.points.size === 0) pinch.base = 0;
+      pinch.points.set(e.pointerId,
+        { x: e.clientX, y: e.clientY, t: nowMs });
       if (pinch.points.size === 2) {
         // Second finger: this is a pinch, not a page turn.
         // Cancel the curl exactly as a pointercancel would —
@@ -3668,7 +3733,8 @@ function Reader({ initial }: { initial: Settings }) {
           ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
         const drag = dragRef.current;
         if (drag) {
-          endDragAt(drag.latestX, drag.latestY, e.timeStamp, true);
+          endDragAt(drag.latestX, drag.latestY, e.timeStamp,
+            true, drag.id);
         }
         suppressClickRef.current = Date.now();
         return;
@@ -3692,13 +3758,30 @@ function Reader({ initial }: { initial: Settings }) {
       }
     }
     // Words are selectable: a mouse drag selects text (page turn by
-    // edge tap or arrow keys), and any touch that starts with a
-    // live selection belongs to the selection — its handles, or
-    // dismissing it — never to the page turn.
+    // edge tap or arrow keys). A touch that starts on a selection
+    // handle belongs to the selection, never to the page turn.
+    // Any other touch that starts with a live selection — the
+    // highlight Look Up leaves behind — is recorded as a
+    // possible page turn instead of being discarded: discarding
+    // it froze page turning after every look-up, because a
+    // swipe does not dismiss the highlight the way a tap does,
+    // so the next swipe was discarded too, and every one after
+    // it. Now the swipe clears the highlight as it activates
+    // (see onPointerMove) and a tap away from the words
+    // dismisses it (see endDragAt); the highlight itself, its
+    // handles and the native menu are untouched until then.
     if (e.pointerType === "mouse") return;
+    let fromSelection = false;
+    let selectionText: string | undefined;
+    let startedOnSelection = false;
     if (hasSelection()) {
-      selectionTouchRef.current = true;
-      return;
+      if (touchOnSelectionHandle(e.clientX, e.clientY)) {
+        selectionTouchRef.current = e.pointerId;
+        return;
+      }
+      fromSelection = true;
+      selectionText = window.getSelection()?.toString();
+      startedOnSelection = touchOnSelection(e.clientX, e.clientY);
     }
     const rect = bodyRef.current?.getBoundingClientRect();
     const grabY = rect ? e.clientY - rect.top : (bodySize.h || 600) / 2;
@@ -3758,7 +3841,12 @@ function Reader({ initial }: { initial: Settings }) {
         tilt: state.tilt, tiltVel: 0,
         pivot: state.pivotY, pivotVel: 0, flex: state.flex,
         loopOn: false, lastFrame: 0,
+        fromSelection, selectionText, startedOnSelection,
       };
+      // Grabbing the leaf mid-settle is already a page turn,
+      // so a leftover highlight goes now rather than on the
+      // first move.
+      if (fromSelection) clearSelection();
       dragRef.current = drag;
       try { bodyRef.current?.setPointerCapture(e.pointerId); } catch { /* noop */ }
       startDragLoop(drag);
@@ -3775,12 +3863,14 @@ function Reader({ initial }: { initial: Settings }) {
       q: 0, qVel: 0, tilt: 0, tiltVel: 0,
       pivot: grabY, pivotVel: 0, flex: 0,
       loopOn: false, lastFrame: 0,
+      fromSelection, selectionText, startedOnSelection,
     };
   };
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     const pinch = pinchRef.current;
     if (e.pointerType !== "mouse" && pinch.points.has(e.pointerId)) {
-      pinch.points.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      pinch.points.set(e.pointerId,
+        { x: e.clientX, y: e.clientY, t: performance.now() });
       if (pinch.points.size >= 2 && pinch.base > 0) {
         const [a, b] = [...pinch.points.values()];
         const dist = a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
@@ -3804,10 +3894,16 @@ function Reader({ initial }: { initial: Settings }) {
     if (!drag || e.pointerId !== drag.id) return;
     // A long press has turned this touch into a selection (the
     // finger held, then dragged to extend it): hand the gesture
-    // over to the selection and abandon the page turn.
-    if (!drag.active && hasSelection()) {
+    // over to the selection and abandon the page turn. A touch
+    // that merely began with a highlight already live is not
+    // that — it keeps its chance to swipe, unless the
+    // selection has changed under it, which means this touch
+    // long-pressed a new word and the new highlight is its.
+    if (!drag.active && hasSelection()
+      && (!drag.fromSelection
+        || window.getSelection()?.toString() !== drag.selectionText)) {
       dragRef.current = null;
-      selectionTouchRef.current = true;
+      selectionTouchRef.current = e.pointerId;
       return;
     }
     // Every point the hardware reported since the last event,
@@ -3837,21 +3933,51 @@ function Reader({ initial }: { initial: Settings }) {
       if (Math.abs(dx) < drag.threshold
         || Math.abs(dx) < Math.abs(dy) * 0.7) return;
       drag.active = true;
+      // The swipe has proved itself horizontal: the leftover
+      // highlight goes and the leaf turns under the finger,
+      // instead of the highlight silently vetoing the turn.
+      if (drag.fromSelection) clearSelection();
       try { bodyRef.current?.setPointerCapture(e.pointerId); } catch { /* noop */ }
     }
     startDragLoop(drag);
   };
   const endDragAt = (
     clientX: number, clientY: number, timeStamp: number,
-    cancelled: boolean,
+    cancelled: boolean, pointerId?: number,
   ) => {
-    if (selectionTouchRef.current) {
-      selectionTouchRef.current = false;
+    if (selectionTouchRef.current !== null
+      && (pointerId === undefined
+        || selectionTouchRef.current === pointerId)) {
+      selectionTouchRef.current = null;
       suppressClickRef.current = Date.now();
     }
     const drag = dragRef.current;
     dragRef.current = null;
-    if (!drag || !drag.active) return;
+    if (!drag || !drag.active) {
+      // A tap that began with a highlight live dismisses the
+      // highlight and nothing else — never an edge-tap turn
+      // on the same tap. Tapping the highlighted words
+      // themselves is left to the native menu (it may be
+      // bringing Look Up back); tapping anywhere else clears
+      // the highlight here rather than trusting the browser
+      // to, so the next swipe is never vetoed by a highlight
+      // the reader already dismissed. A cancelled touch was
+      // taken by scrolling or the system, not a dismissal,
+      // so the highlight survives it.
+      if (drag?.fromSelection && !cancelled) {
+        suppressClickRef.current = Date.now();
+        // Only the highlight this touch began with is
+        // dismissed: if a long press during the touch selected
+        // a new word instead, that selection is the reader's
+        // and stays.
+        if (!drag.startedOnSelection
+          && window.getSelection()?.toString()
+            === drag.selectionText) {
+          clearSelection();
+        }
+      }
+      return;
+    }
     drag.loopOn = false;
     cancelAnimationFrame(dragLoopRef.current);
     suppressClickRef.current = Date.now();
@@ -3903,7 +4029,8 @@ function Reader({ initial }: { initial: Settings }) {
       if (pinch.base > 0) suppressClickRef.current = Date.now();
       pinch.base = 0;
     }
-    endDragAt(e.clientX, e.clientY, e.timeStamp, cancelled);
+    endDragAt(e.clientX, e.clientY, e.timeStamp, cancelled,
+      e.pointerId);
   };
 
   // A pointer-up that never reaches the page body — lifted over
@@ -3923,25 +4050,36 @@ function Reader({ initial }: { initial: Settings }) {
       const pinch = pinchRef.current;
       if (pinch.points.delete(e.pointerId)
         && pinch.points.size < 2) pinch.base = 0;
+      if (selectionTouchRef.current === e.pointerId) {
+        selectionTouchRef.current = null;
+        suppressClickRef.current = Date.now();
+      }
       if (dragRef.current && e.pointerId === dragRef.current.id) {
-        endDragRef.current(e.clientX, e.clientY, e.timeStamp, false);
+        endDragRef.current(e.clientX, e.clientY, e.timeStamp,
+          false, e.pointerId);
       }
     };
     const onCancel = (e: PointerEvent) => {
       const pinch = pinchRef.current;
       if (pinch.points.delete(e.pointerId)
         && pinch.points.size < 2) pinch.base = 0;
+      if (selectionTouchRef.current === e.pointerId) {
+        selectionTouchRef.current = null;
+        suppressClickRef.current = Date.now();
+      }
       if (dragRef.current && e.pointerId === dragRef.current.id) {
-        endDragRef.current(e.clientX, e.clientY, e.timeStamp, true);
+        endDragRef.current(e.clientX, e.clientY, e.timeStamp,
+          true, e.pointerId);
       }
     };
     const onInterrupt = () => {
       const drag = dragRef.current;
       if (drag) {
         endDragRef.current(
-          drag.latestX, drag.latestY, performance.now(), true);
+          drag.latestX, drag.latestY, performance.now(), true,
+          drag.id);
       }
-      selectionTouchRef.current = false;
+      selectionTouchRef.current = null;
       pinchRef.current.points.clear();
       pinchRef.current.base = 0;
     };
