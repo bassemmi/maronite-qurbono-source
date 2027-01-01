@@ -175,3 +175,15 @@ body {
     animation-timeline: --pair;
   }
 }
+
+/* While a page turn stack is up, no copy of the page may
+   scroll: the resting copy is pointer-events-none, and the
+   stack's copies (leaf front, mirror, target) refuse touch
+   scrolling, so a vertical drag mid-turn tilts the crease
+   instead of scrolling one copy out of sync with the rest.
+   The scroll handlers hold position too (turnScrollLock in
+   App.tsx), which also stops selection autoscroll. */
+.turning .scroll-pane {
+  touch-action: none;
+  overscroll-behavior: none;
+}
